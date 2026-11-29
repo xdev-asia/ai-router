@@ -7,6 +7,7 @@ import { useNotify } from "../notify";
 import { useTheme } from "../theme";
 import { useTranslatorShown } from "../translator-pref";
 import { ui } from "../ui-labels";
+import { TelegramCard } from "./TelegramCard";
 
 /** What GET /admin/settings/info says: whether each Worker secret is set, never its value. */
 export interface SettingsInfo {
@@ -560,6 +561,7 @@ export function Settings() {
         </Card>
 
         <SsoCard />
+        <TelegramCard />
 
         <Card title={t("prefs.gateway")} headingLevel={2}>
           {info.status === "loading" && <Skeleton lines={2} announce labels={{ loading: t("loading") }} />}

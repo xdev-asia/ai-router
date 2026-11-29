@@ -13,6 +13,7 @@ import { logRequest } from "./logs";
 import { anthropicRoutes, type Upstream } from "./proxy";
 import { skillRoutes } from "./skills";
 import { studioFileRoutes } from "./studio";
+import { telegramRoutes, telegramTick } from "./telegram";
 import { withDeadlines, withTimeouts } from "./timeouts";
 
 /**
@@ -77,7 +78,12 @@ export function makeApp(deps: Deps): Hono<AppEnv> {
   }
   // No token: compose's healthcheck and the console's new-build check (web/version.ts) read it. The build is a
   // commit of the repository and a time, nothing secret.
-  const health = (c: Context<AppEnv>) => c.json({ ok: true, version: c.env.APP_VERSION?.trim() || "dev", built_at: c.env.APP_BUILT_AT?.trim() || null });
+  // It is also the gateway's clock: compose asks it every 30 s, and each call lets the Telegram bot check for
+  // alerts and its daily summary (telegram.ts; at most once a minute, nothing when no bot is set up).
+  const health = (c: Context<AppEnv>) => {
+    c.executionCtx.waitUntil(telegramTick(c.env, upstream).catch(() => undefined));
+    return c.json({ ok: true, version: c.env.APP_VERSION?.trim() || "dev", built_at: c.env.APP_BUILT_AT?.trim() || null });
+  };
   app.get("/health", health);
   app.get("/api/health", health);
   // A provider's sign-in page sends the browser back here (Codex: http://localhost:1455/auth/callback, so only
@@ -100,6 +106,8 @@ export function makeApp(deps: Deps): Hono<AppEnv> {
   app.route("/mcp", mcpRoutes(adminRoutes(upstream, idp, { trusted: true })));
   app.route("/skills", skillRoutes());
   studioFileRoutes(app, deps.upstream);
+  // The owner's Telegram bot: Telegram posts the bot's updates here (telegram.ts).
+  telegramRoutes(app, upstream);
   const anthropic = anthropicRoutes(upstream);
   const openai = openaiRoutes(upstream);
   app.route("/anthropic", anthropic);

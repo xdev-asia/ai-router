@@ -636,6 +636,29 @@ body {
   gap: var(--x-space-1);
 }
 
+/* Telegram card: the pairing message with its actions, and the summary time. */
+.telegram-pairing {
+  display: grid;
+  gap: var(--x-space-2);
+  padding: var(--x-space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--x-radius-md);
+  min-width: 0;
+}
+
+.telegram-pairing > p {
+  margin: 0;
+}
+
+.telegram-time {
+  font: var(--type-control);
+  color: var(--text-1);
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+  border-radius: var(--x-radius-md);
+  padding: var(--x-space-1) var(--x-space-2);
+}
+
 /* Available Models card on a provider's page: chips wrap in rows. */
 .models-list {
   display: flex;

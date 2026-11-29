@@ -20,6 +20,7 @@ import { requestDetailRoutes } from "./request-details";
 import { backupRoutes } from "./backup";
 import { logRoutes } from "./logs";
 import { mediaAdminRoutes } from "./media";
+import { telegramAdminRoutes } from "./telegram";
 import { providerHeaderRoutes } from "./provider-headers";
 import { poolExists, proxyPoolRoutes } from "./proxy-pools";
 import { webToolAdminRoutes } from "./web-tools";
@@ -584,6 +585,7 @@ export function adminRoutes(upstream: Upstream, idp: Idp, opts: { trusted?: bool
   providerHeaderRoutes(a);
   webToolAdminRoutes(a, upstream);
   mediaAdminRoutes(a);
+  telegramAdminRoutes(a, upstream);
   a.get("/settings/info", async (c) => {
     const e = c.env;
     const set = (v: string | undefined) => typeof v === "string" && v.trim() !== "";
