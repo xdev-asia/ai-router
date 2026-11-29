@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Banner, Button, Card, Dialog, Field, PairingCode, Select, SettingRow, Skeleton, Stack, StatusDot, Switch } from "@xdev-asia/ui";
+import { Banner, Button, Card, Combobox, Dialog, Field, PairingCode, Select, SettingRow, Skeleton, Stack, StatusDot, Switch } from "@xdev-asia/ui";
 import { ApiError, api, useLoad } from "../api";
 import { t, useLang, type StringKey } from "../i18n";
 import { useNotify } from "../notify";
@@ -16,7 +16,18 @@ export interface TelegramView {
   digest_at: string;
   utc_offset: number;
   lang: "en" | "vi";
+  /** Chat with a model in the bot: off until the owner turns it on. */
+  ask: { enabled: boolean; model: string | null; image_model: string | null; stt_model: string | null };
+  /** The system the bot's model requests run as. */
+  system: string;
 }
+
+type AskModel = "model" | "image_model" | "stt_model";
+const ASK_MODELS: { key: AskModel; label: StringKey; hint: StringKey }[] = [
+  { key: "model", label: "telegram.ask.model", hint: "telegram.ask.modelHint" },
+  { key: "stt_model", label: "telegram.ask.stt", hint: "telegram.ask.sttHint" },
+  { key: "image_model", label: "telegram.ask.image", hint: "telegram.ask.imageHint" },
+];
 
 type AlertKey = keyof TelegramView["alerts"];
 const ALERTS: { key: AlertKey; label: StringKey; hint: StringKey }[] = [
@@ -48,6 +59,7 @@ export function TelegramCard() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
 
   useEffect(() => {
     if (load.status === "ready") setView(load.data);
@@ -65,6 +77,21 @@ export function TelegramCard() {
     }, PAIRING_POLL_MS);
     return () => clearInterval(timer);
   }, [waiting]);
+
+  // The models the bot's system may use, for the three pickers. The system exists once chat is on.
+  const asking = view?.ask.enabled === true;
+  const system = view?.system;
+  useEffect(() => {
+    if (!asking || !system) return;
+    let live = true;
+    api<{ data: { id: string }[] }>(`/chat/models?system=${encodeURIComponent(system)}`).then(
+      (r) => live && setModels(r.data.map((m) => m.id)),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [asking, system]);
 
   const run = async (work: () => Promise<TelegramView | null>, done?: string) => {
     setBusy(true);
@@ -195,6 +222,26 @@ export function TelegramCard() {
                       />
                     }
                   />
+                  <SettingRow
+                    label={t("telegram.ask")}
+                    description={t("telegram.askHint", { system: view.system })}
+                    control={<Switch aria-label={t("telegram.ask")} checked={view.ask.enabled} disabled={busy} onChange={(e) => change({ ask: { enabled: e.target.checked } })} />}
+                  />
+                  {view.ask.enabled &&
+                    ASK_MODELS.map((m) => (
+                      <div key={m.key} className="telegram-model">
+                        <Combobox
+                          label={t(m.label)}
+                          options={[...new Set([...(view.ask[m.key] ? [view.ask[m.key]!] : []), ...models])].map((id) => ({ value: id, label: id }))}
+                          value={view.ask[m.key]}
+                          disabled={busy}
+                          onChange={(v) => change({ ask: { [m.key]: v } })}
+                          onCreate={(text) => change({ ask: { [m.key]: text.trim() } })}
+                          labels={ui(lang).combobox}
+                        />
+                        <small className="muted">{t(m.hint)}</small>
+                      </div>
+                    ))}
                   <SettingRow
                     label={t("telegram.lang")}
                     control={

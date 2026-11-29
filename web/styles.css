@@ -650,6 +650,12 @@ body {
   margin: 0;
 }
 
+.telegram-model {
+  display: grid;
+  gap: var(--x-space-1);
+  min-width: 0;
+}
+
 .telegram-time {
   font: var(--type-control);
   color: var(--text-1);
