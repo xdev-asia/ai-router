@@ -1,8 +1,9 @@
 import type { Context, Hono } from "hono";
+import { newToken, sha256hex } from "./auth";
 import { listConnections } from "./connections";
 import type { AppEnv, Env } from "./env";
 import { mediaProvider } from "./media-providers/registry";
-import { isProvider, providerDef } from "./providers";
+import { isProvider, parseModel, providerDef } from "./providers";
 import { fetchQuota, isQuotaProvider, quotaConnection, type QuotaReport, type QuotaWindow } from "./quota";
 import { open, seal } from "./secret-box";
 
@@ -14,6 +15,9 @@ import { open, seal } from "./secret-box";
  * `/start <code>` to the bot becomes the one chat it talks to. Everyone else gets no answer.
  *
  * - Commands (`/status`, `/quota`, `/usage`, `/help`) only read. Nothing here changes the gateway.
+ * - Chat, when the owner turns it on: a plain message is answered by a model, a voice message is written out
+ *   first, `/img` draws. The bot calls this gateway like any client, as the system `telegram` (its own gateway
+ *   token, sealed here), so routing, fallback, the system's allowed models and its usage rows all apply.
  * - Alerts and the summary come from `telegramTick`, which the health check runs (compose asks /health every
  *   30 s): at most once a minute it compares the accounts with what it said last.
  * - The bot token is sealed like a connection's key and never answered; the Bot API puts it in the URL, so a
@@ -22,6 +26,19 @@ import { open, seal } from "./secret-box";
 
 type Fetch = (req: Request) => Promise<Response>;
 type Lang = "en" | "vi";
+
+/** The system the bot's model requests run as; made when chat is first turned on. */
+export const TELEGRAM_SYSTEM = "telegram";
+
+interface Ask {
+  enabled: boolean;
+  /** `<provider>/<model>` or `combo/<name>` that answers plain messages. */
+  model: string | null;
+  /** Draws for `/img`. */
+  image_model: string | null;
+  /** Writes voice messages out. */
+  stt_model: string | null;
+}
 
 interface Alerts {
   /** An account out of requests until a reset at least ten minutes away. */
@@ -48,6 +65,9 @@ interface Config {
   /** The owner's offset from UTC in minutes (420: UTC+7); times in messages use it. */
   utc_offset: number;
   lang: Lang;
+  ask: Ask;
+  /** The gateway token of the system `telegram`, sealed; null until chat is first turned on. */
+  ask_token: string | null;
 }
 
 interface State {
@@ -61,6 +81,13 @@ interface State {
 }
 
 const DEFAULT_ALERTS: Alerts = { limits: true, auth: true, provider_down: true, digest: true };
+const DEFAULT_ASK: Ask = { enabled: false, model: null, image_model: null, stt_model: null };
+/** A conversation left this long starts over. */
+const CHAT_IDLE_S = 6 * 3600;
+const CHAT_MAX_MESSAGES = 20;
+const CHAT_MAX_CHARS = 24_000;
+const VOICE_MAX_BYTES = 10 * 1024 * 1024;
+const SEEN_UPDATES = 50;
 const PAIRING_TTL_S = 15 * 60;
 const TICK_EVERY_S = 60;
 /** A reset nearer than this is a short window (tokens a minute): not worth a message. */
@@ -93,7 +120,11 @@ async function writeSetting(db: D1Database, key: string, value: unknown): Promis
     .run();
 }
 
-const loadConfig = (db: D1Database) => readSetting<Config>(db, "telegram");
+/** A bot set up before chat existed has no `ask`: it reads as off. */
+async function loadConfig(db: D1Database): Promise<Config | null> {
+  const c = await readSetting<Config>(db, "telegram");
+  return c ? { ...c, ask: { ...DEFAULT_ASK, ...(isObj(c.ask) ? c.ask : {}) }, ask_token: typeof c.ask_token === "string" ? c.ask_token : null } : null;
+}
 const saveConfig = (db: D1Database, cfg: Config) => writeSetting(db, "telegram", cfg);
 
 async function loadState(db: D1Database): Promise<State> {
@@ -119,17 +150,26 @@ async function tg(upstream: Fetch, token: string, method: string, body?: unknown
   return { ok: false, status: res.status, description: description.split(token).join("***").slice(0, 300) };
 }
 
-/** Sends `text` (HTML) to the paired chat, in pieces when it is long. The first failure is returned. */
-async function send(env: Env, upstream: Fetch, cfg: Config, text: string): Promise<TgAnswer> {
+/**
+ * Sends `text` to the paired chat, in pieces when it is long. The bot's own words are HTML; a model's answer goes
+ * `plain`, so its Markdown or angle brackets cannot break the message. The first failure is returned.
+ */
+async function send(env: Env, upstream: Fetch, cfg: Config, text: string, plain = false): Promise<TgAnswer> {
   const token = await open(env, cfg.token);
   if (token === null) return { ok: false, status: 0, description: "the stored bot token cannot be opened (CONNECTIONS_KEY changed)" };
   if (!cfg.chat) return { ok: false, status: 409, description: "no chat is paired" };
   let last: TgAnswer = { ok: true, result: null };
   for (const part of pieces(text)) {
-    last = await tg(upstream, token, "sendMessage", { chat_id: cfg.chat.id, text: part, parse_mode: "HTML", disable_web_page_preview: true });
+    last = await tg(upstream, token, "sendMessage", plain ? { chat_id: cfg.chat.id, text: part, disable_web_page_preview: true } : { chat_id: cfg.chat.id, text: part, parse_mode: "HTML", disable_web_page_preview: true });
     if (!last.ok) return last;
   }
   return last;
+}
+
+/** "typing…" or "sending a photo…" in the chat while the model works. Best effort. */
+async function action(env: Env, upstream: Fetch, cfg: Config, what: "typing" | "upload_photo"): Promise<void> {
+  const token = await open(env, cfg.token);
+  if (token !== null && cfg.chat) await tg(upstream, token, "sendChatAction", { chat_id: cfg.chat.id, action: what });
 }
 
 /** A long text as pieces under Telegram's limit, cut between lines. */
@@ -175,6 +215,20 @@ const WORDS = {
     connected: "Connected. This chat now gets the gateway's alerts and daily summary.",
     help: "Commands:\n/status — the gateway and its accounts\n/quota — what each account has used\n/usage — requests today and yesterday\n/help — this list",
     test: "Test message from ai-router. Alerts and the daily summary will arrive here.",
+    helpChat: "\nAnything else you write is answered by the model.\n/model — which model answers; /model provider/name changes it\n/new — start a new conversation\n/img what to draw — a picture\nA voice message is written out, then answered.",
+    noModel: "No chat model is chosen. Send /model provider/name, or choose one in the console.",
+    modelNow: (m: string) => `Model: ${m}\nChange it with /model provider/name`,
+    modelSet: (m: string) => `Model is now ${m}. Send /new to start a new conversation.`,
+    modelBad: "That is not a model name. Use provider/model or combo/name.",
+    newChat: "Started a new conversation.",
+    failed: (m: string, e: string) => `${m} did not answer: ${e}`,
+    empty: "The model answered nothing.",
+    reconnect: "The bot's access to the gateway was changed. Turn chat off and on again in the console.",
+    youSaid: "You said:",
+    noStt: "No speech model is chosen, so voice messages cannot be read. Choose one in the console.",
+    voiceBig: "That voice message is too long.",
+    noImage: "No image model is chosen. Choose one in the console.",
+    imgUsage: "Say what to draw: /img a red apple on a table",
     build: "build",
     accounts: (n: number, on: number, off: number) => `Accounts: ${n} (${on} on, ${off} off)`,
     asideNow: (n: number) => `Set aside now: ${n}`,
@@ -209,6 +263,20 @@ const WORDS = {
     connected: "Đã kết nối. Chat này sẽ nhận cảnh báo và bản tóm tắt hằng ngày của gateway.",
     help: "Lệnh:\n/status — gateway và các tài khoản\n/quota — mỗi tài khoản đã dùng bao nhiêu\n/usage — request hôm nay và hôm qua\n/help — danh sách này",
     test: "Tin nhắn thử từ ai-router. Cảnh báo và bản tóm tắt hằng ngày sẽ gửi về đây.",
+    helpChat: "\nMọi tin nhắn khác sẽ được model trả lời.\n/model — model nào đang trả lời; /model provider/tên để đổi\n/new — bắt đầu cuộc trò chuyện mới\n/img mô tả — vẽ một bức ảnh\nTin nhắn thoại được chuyển thành chữ rồi trả lời.",
+    noModel: "Chưa chọn model chat. Gửi /model provider/tên, hoặc chọn trong console.",
+    modelNow: (m: string) => `Model: ${m}\nĐổi bằng /model provider/tên`,
+    modelSet: (m: string) => `Đã đổi sang ${m}. Gửi /new để bắt đầu cuộc trò chuyện mới.`,
+    modelBad: "Đó không phải tên model. Dùng provider/model hoặc combo/tên.",
+    newChat: "Đã bắt đầu cuộc trò chuyện mới.",
+    failed: (m: string, e: string) => `${m} không trả lời: ${e}`,
+    empty: "Model không trả lời gì.",
+    reconnect: "Quyền truy cập gateway của bot đã bị đổi. Tắt rồi bật lại chat trong console.",
+    youSaid: "Bạn nói:",
+    noStt: "Chưa chọn model chuyển giọng nói thành chữ, nên chưa đọc được tin nhắn thoại. Chọn trong console.",
+    voiceBig: "Tin nhắn thoại này quá dài.",
+    noImage: "Chưa chọn model vẽ ảnh. Chọn trong console.",
+    imgUsage: "Hãy nói cần vẽ gì: /img quả táo đỏ trên bàn",
     build: "bản",
     accounts: (n: number, on: number, off: number) => `Tài khoản: ${n} (${on} đang bật, ${off} đã tắt)`,
     asideNow: (n: number) => `Đang tạm gác: ${n}`,
@@ -362,17 +430,193 @@ async function quotaText(env: Env, upstream: Fetch, cfg: Config, now: number): P
 
 // --- Commands ----------------------------------------------------------------------------------------------------
 
-interface Update {
-  message?: { text?: unknown; chat?: { id?: unknown; type?: unknown; first_name?: unknown; username?: unknown; title?: unknown } };
+// --- Chat with a model ---------------------------------------------------------------------------------------------
+
+/** Sends a request to this gateway itself, as any client would. */
+type Inner = (req: Request) => Promise<Response>;
+
+interface Gateway {
+  inner: Inner;
+  origin: string;
 }
 
-async function handleUpdate(env: Env, upstream: Fetch, cfg: Config, update: Update): Promise<void> {
+/** Makes the system `telegram` (every model allowed; the owner can narrow it on the Systems page) with a new gateway token, sealed for the bot. */
+async function makeSystem(env: Env): Promise<string | null> {
+  const token = newToken();
+  const hash = await sha256hex(token);
+  const existing = await env.DB.prepare("SELECT id FROM system WHERE id = ?").bind(TELEGRAM_SYSTEM).first();
+  if (existing) await env.DB.prepare("UPDATE system SET token_sha256 = ? WHERE id = ?").bind(hash, TELEGRAM_SYSTEM).run();
+  else
+    await env.DB.prepare("INSERT INTO system (id, name, token_sha256, monthly_token_cap, disabled, allowed_models, created_at) VALUES (?, ?, ?, NULL, 0, ?, ?)")
+      .bind(TELEGRAM_SYSTEM, "Telegram bot", hash, JSON.stringify(["*"]), nowS())
+      .run();
+  return seal(env, token);
+}
+
+/**
+ * `cfg` with a usable gateway token when chat is on: made when chat is turned on (`renew`, so turning it off and
+ * on repairs a token the owner changed on the Systems page), and again if the system was deleted.
+ */
+async function withSystem(env: Env, cfg: Config, renew: boolean): Promise<Config | null> {
+  if (!cfg.ask.enabled) return cfg;
+  const row = await env.DB.prepare("SELECT id FROM system WHERE id = ?").bind(TELEGRAM_SYSTEM).first();
+  if (cfg.ask_token && row && !renew) return cfg;
+  const sealed = await makeSystem(env);
+  return sealed ? { ...cfg, ask_token: sealed } : null;
+}
+
+/** One call to the gateway as the system `telegram`. Null: the bot has no token it can open. */
+async function gateway(env: Env, gw: Gateway, cfg: Config, path: string, body: BodyInit, contentType?: string): Promise<Response | null> {
+  const token = cfg.ask_token ? await open(env, cfg.ask_token) : null;
+  if (token === null) return null;
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  if (contentType) headers["content-type"] = contentType;
+  return gw.inner(new Request(`${gw.origin}${path}`, { method: "POST", headers, body }));
+}
+
+/**
+ * Why the gateway did not answer, in the bot's words. The gateway refusing the bot's own token (the system was
+ * renewed or deleted) is told apart from a provider's 401 that the gateway passed on.
+ */
+async function refusal(res: Response, model: string, lang: Lang): Promise<string> {
+  const b = (await res.json().catch(() => null)) as { error?: { message?: unknown } | string } | null;
+  const e = b?.error;
+  const message = (typeof e === "string" ? e : typeof e?.message === "string" ? e.message : `error ${res.status}`).slice(0, 300);
+  return res.status === 401 && message === "invalid gateway token" ? WORDS[lang].reconnect : WORDS[lang].failed(model, message);
+}
+
+type Turn = { role: "user" | "assistant"; content: string };
+
+async function history(db: D1Database, now: number): Promise<Turn[]> {
+  const kept = await readSetting<{ at?: unknown; messages?: unknown }>(db, "telegram_chat");
+  if (!kept || typeof kept.at !== "number" || now - kept.at > CHAT_IDLE_S || !Array.isArray(kept.messages)) return [];
+  return kept.messages.filter((m): m is Turn => isObj(m) && (m.role === "user" || m.role === "assistant") && typeof m.content === "string");
+}
+
+/** The conversation kept for the next message: the last turns, within a size the model can take. */
+export function trimTurns(turns: Turn[]): Turn[] {
+  let kept = turns.slice(-CHAT_MAX_MESSAGES);
+  while (kept.length > 1 && kept.reduce((n, m) => n + m.content.length, 0) > CHAT_MAX_CHARS) kept = kept.slice(1);
+  // A conversation starts with what the user said.
+  while (kept.length > 0 && kept[0]!.role !== "user") kept = kept.slice(1);
+  return kept;
+}
+
+/** A plain message: the model's answer, with the conversation so far. */
+async function chat(env: Env, upstream: Fetch, gw: Gateway, cfg: Config, text: string, now: number): Promise<void> {
+  const w = WORDS[cfg.lang];
+  const model = cfg.ask.model;
+  if (!model) return void (await send(env, upstream, cfg, esc(w.noModel)));
+  await action(env, upstream, cfg, "typing");
+  const messages: Turn[] = [...(await history(env.DB, now)), { role: "user", content: text.slice(0, CHAT_MAX_CHARS) }];
+  const res = await gateway(env, gw, cfg, "/openai/v1/chat/completions", JSON.stringify({ model, messages }), "application/json");
+  if (!res) return void (await send(env, upstream, cfg, w.reconnect, true));
+  if (!res.ok) return void (await send(env, upstream, cfg, await refusal(res, model, cfg.lang), true));
+  const body = (await res.json().catch(() => null)) as { choices?: { message?: { content?: unknown } }[] } | null;
+  const answer = typeof body?.choices?.[0]?.message?.content === "string" ? body.choices[0].message.content.trim() : "";
+  if (!answer) return void (await send(env, upstream, cfg, esc(w.empty)));
+  await writeSetting(env.DB, "telegram_chat", { at: now, messages: trimTurns([...messages, { role: "assistant", content: answer }]) });
+  await send(env, upstream, cfg, answer, true);
+}
+
+/** A voice message: fetched from Telegram, written out by the speech model, then answered like a typed one. */
+async function voice(env: Env, upstream: Fetch, gw: Gateway, cfg: Config, file: { file_id?: unknown; file_size?: unknown }, now: number): Promise<void> {
+  const w = WORDS[cfg.lang];
+  if (!cfg.ask.stt_model) return void (await send(env, upstream, cfg, esc(w.noStt)));
+  if (typeof file.file_id !== "string") return;
+  if (typeof file.file_size === "number" && file.file_size > VOICE_MAX_BYTES) return void (await send(env, upstream, cfg, esc(w.voiceBig)));
+  const token = await open(env, cfg.token);
+  if (token === null) return;
+  await action(env, upstream, cfg, "typing");
+  const info = await tg(upstream, token, "getFile", { file_id: file.file_id });
+  const path = info.ok && isObj(info.result) && typeof info.result.file_path === "string" ? info.result.file_path : null;
+  if (!path) return void (await send(env, upstream, cfg, w.failed("Telegram", info.ok ? "no file" : info.description), true));
+  let audio: ArrayBuffer;
+  try {
+    const got = await upstream(new Request(`https://api.telegram.org/file/bot${token}/${path}`));
+    if (!got.ok) throw new Error(String(got.status));
+    audio = await got.arrayBuffer();
+  } catch {
+    return void (await send(env, upstream, cfg, w.failed("Telegram", "could not fetch the voice message"), true));
+  }
+  if (audio.byteLength > VOICE_MAX_BYTES) return void (await send(env, upstream, cfg, esc(w.voiceBig)));
+  const form = new FormData();
+  form.set("model", cfg.ask.stt_model);
+  form.set("file", new File([audio], "voice.ogg", { type: "audio/ogg" }));
+  const res = await gateway(env, gw, cfg, "/openai/v1/audio/transcriptions", form);
+  if (!res) return void (await send(env, upstream, cfg, w.reconnect, true));
+  if (!res.ok) return void (await send(env, upstream, cfg, await refusal(res, cfg.ask.stt_model, cfg.lang), true));
+  const heard = ((await res.json().catch(() => null)) as { text?: unknown } | null)?.text;
+  if (typeof heard !== "string" || !heard.trim()) return void (await send(env, upstream, cfg, esc(w.empty)));
+  await send(env, upstream, cfg, `${w.youSaid} ${heard.trim()}`, true);
+  await chat(env, upstream, gw, cfg, heard.trim(), now);
+}
+
+function b64Bytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** `/img <what>`: drawn by the image model, sent as a photo. */
+async function draw(env: Env, upstream: Fetch, gw: Gateway, cfg: Config, prompt: string): Promise<void> {
+  const w = WORDS[cfg.lang];
+  if (!cfg.ask.image_model) return void (await send(env, upstream, cfg, esc(w.noImage)));
+  if (!prompt) return void (await send(env, upstream, cfg, esc(w.imgUsage)));
+  await action(env, upstream, cfg, "upload_photo");
+  const res = await gateway(env, gw, cfg, "/openai/v1/images/generations", JSON.stringify({ model: cfg.ask.image_model, prompt: prompt.slice(0, 4000), n: 1, size: "1024x1024" }), "application/json");
+  if (!res) return void (await send(env, upstream, cfg, w.reconnect, true));
+  if (!res.ok) return void (await send(env, upstream, cfg, await refusal(res, cfg.ask.image_model, cfg.lang), true));
+  const first = ((await res.json().catch(() => null)) as { data?: { b64_json?: unknown; url?: unknown }[] } | null)?.data?.[0];
+  const token = await open(env, cfg.token);
+  if (token === null || !cfg.chat) return;
+  const form = new FormData();
+  form.set("chat_id", String(cfg.chat.id));
+  form.set("caption", prompt.slice(0, 200));
+  if (typeof first?.b64_json === "string") form.set("photo", new File([b64Bytes(first.b64_json)], "image.png", { type: "image/png" }));
+  else if (typeof first?.url === "string") form.set("photo", first.url);
+  else return void (await send(env, upstream, cfg, esc(w.empty)));
+  let sent: Response | null = null;
+  try {
+    sent = await upstream(new Request(`https://api.telegram.org/bot${token}/sendPhoto`, { method: "POST", body: form }));
+  } catch {
+    // reported below
+  }
+  if (!sent?.ok) await send(env, upstream, cfg, w.failed("Telegram", "could not send the picture"), true);
+}
+
+// --- Commands ----------------------------------------------------------------------------------------------------
+
+interface Update {
+  update_id?: unknown;
+  message?: {
+    text?: unknown;
+    voice?: { file_id?: unknown; file_size?: unknown };
+    audio?: { file_id?: unknown; file_size?: unknown };
+    chat?: { id?: unknown; type?: unknown; first_name?: unknown; username?: unknown; title?: unknown };
+  };
+}
+
+/** True the first time an update id is seen. Telegram sends an update again when the answer was slow. */
+async function firstTime(db: D1Database, id: unknown): Promise<boolean> {
+  if (typeof id !== "number") return true;
+  const seen = await readSetting<{ ids?: unknown }>(db, "telegram_seen");
+  const ids = Array.isArray(seen?.ids) ? seen.ids.filter((x): x is number => typeof x === "number") : [];
+  if (ids.includes(id)) return false;
+  await writeSetting(db, "telegram_seen", { ids: [...ids, id].slice(-SEEN_UPDATES) });
+  return true;
+}
+
+async function handleUpdate(env: Env, upstream: Fetch, gw: Gateway, cfg: Config, update: Update): Promise<void> {
   const msg = update.message;
   const chatId = msg?.chat?.id;
-  if (typeof msg?.text !== "string" || typeof chatId !== "number") return;
-  const [first = "", arg = ""] = msg.text.trim().split(/\s+/);
-  const command = first.split("@")[0]!.toLowerCase();
+  if (!msg || typeof chatId !== "number") return;
   const now = nowS();
+  const text = typeof msg.text === "string" ? msg.text.trim() : "";
+  const [first = "", ...rest] = text.split(/\s+/);
+  const arg = rest[0] ?? "";
+  const command = first.startsWith("/") ? first.split("@")[0]!.toLowerCase() : "";
 
   if (command === "/start" && arg) {
     const p = cfg.pairing;
@@ -384,14 +628,37 @@ async function handleUpdate(env: Env, upstream: Fetch, cfg: Config, update: Upda
     // The first summary is tomorrow's, not one sent the minute the chat is paired.
     const st = await loadState(env.DB);
     await writeSetting(env.DB, "telegram_state", { ...st, digest_day: isoDay(now, next.utc_offset) });
-    await send(env, upstream, next, `${WORDS[next.lang].connected}\n\n${WORDS[next.lang].help}`);
+    await send(env, upstream, next, `${WORDS[next.lang].connected}\n\n${helpText(next)}`);
     return;
   }
+  // Nobody but the paired chat gets an answer, and nothing a stranger writes reaches a model.
   if (!cfg.chat || cfg.chat.id !== chatId) return;
-  const text =
-    command === "/status" ? await statusText(env, cfg, now) : command === "/quota" ? await quotaText(env, upstream, cfg, now) : command === "/usage" ? await usageText(env, cfg, now) : WORDS[cfg.lang].help;
-  await send(env, upstream, cfg, text);
+  if (!(await firstTime(env.DB, update.update_id))) return;
+
+  const w = WORDS[cfg.lang];
+  if (command === "/status") return void (await send(env, upstream, cfg, await statusText(env, cfg, now)));
+  if (command === "/quota") return void (await send(env, upstream, cfg, await quotaText(env, upstream, cfg, now)));
+  if (command === "/usage") return void (await send(env, upstream, cfg, await usageText(env, cfg, now)));
+  if (cfg.ask.enabled) {
+    if (command === "/new") {
+      await env.DB.prepare("DELETE FROM setting WHERE key = 'telegram_chat'").run();
+      return void (await send(env, upstream, cfg, esc(w.newChat)));
+    }
+    if (command === "/model") {
+      if (!arg) return void (await send(env, upstream, cfg, esc(cfg.ask.model ? w.modelNow(cfg.ask.model) : w.noModel)));
+      if (rest.length !== 1 || !parseModel(arg)) return void (await send(env, upstream, cfg, esc(w.modelBad)));
+      await saveConfig(env.DB, { ...cfg, ask: { ...cfg.ask, model: arg } });
+      return void (await send(env, upstream, cfg, esc(w.modelSet(arg))));
+    }
+    if (command === "/img") return draw(env, upstream, gw, cfg, rest.join(" "));
+    const spoken = msg.voice ?? msg.audio;
+    if (spoken) return voice(env, upstream, gw, cfg, spoken, now);
+    if (text && !command) return chat(env, upstream, gw, cfg, text, now);
+  }
+  if (text) await send(env, upstream, cfg, helpText(cfg));
 }
+
+const helpText = (cfg: Config) => WORDS[cfg.lang].help + (cfg.ask.enabled ? WORDS[cfg.lang].helpChat : "");
 
 // --- Alerts and the daily summary ----------------------------------------------------------------------------------
 
@@ -494,13 +761,32 @@ const view = (cfg: Config | null) => ({
   digest_at: cfg?.digest_at ?? "08:00",
   utc_offset: cfg?.utc_offset ?? 0,
   lang: cfg?.lang ?? "en",
+  ask: cfg?.ask ?? DEFAULT_ASK,
+  /** The system the bot's model requests run as (Systems page: its allowed models, cap and usage). */
+  system: TELEGRAM_SYSTEM,
 });
 
 const newPairing = () => ({ code: randomCode(), expires_at: nowS() + PAIRING_TTL_S });
 
 /** The settings a body may change, checked; null when one is not valid. */
-function settingsOf(b: Record<string, unknown>, base: Pick<Config, "alerts" | "digest_at" | "utc_offset" | "lang">): Pick<Config, "alerts" | "digest_at" | "utc_offset" | "lang"> | null {
-  const next = { alerts: { ...base.alerts }, digest_at: base.digest_at, utc_offset: base.utc_offset, lang: base.lang };
+type Settings = Pick<Config, "alerts" | "digest_at" | "utc_offset" | "lang" | "ask">;
+
+function settingsOf(b: Record<string, unknown>, base: Settings): Settings | null {
+  const next: Settings = { alerts: { ...base.alerts }, digest_at: base.digest_at, utc_offset: base.utc_offset, lang: base.lang, ask: { ...base.ask } };
+  if ("ask" in b) {
+    if (!isObj(b.ask)) return null;
+    for (const [k, v] of Object.entries(b.ask)) {
+      if (k === "enabled") {
+        if (typeof v !== "boolean") return null;
+        next.ask.enabled = v;
+      } else if (k === "model" || k === "image_model" || k === "stt_model") {
+        // Empty clears it. A model is `<provider>/<model>` or `combo/<name>`; whether the system may use it is checked when it runs.
+        if (v === null || v === "") next.ask[k] = null;
+        else if (typeof v === "string" && v.length <= 200 && parseModel(v.trim())) next.ask[k] = v.trim();
+        else return null;
+      } else return null;
+    }
+  }
   if ("lang" in b) {
     if (b.lang !== "en" && b.lang !== "vi") return null;
     next.lang = b.lang;
@@ -536,11 +822,14 @@ export function telegramAdminRoutes(a: Hono<AppEnv>, upstream: Fetch): void {
     const b = await body(c);
     const cur = await loadConfig(c.env.DB);
     if (!b) return c.json({ error: "invalid_input", hint: "body: a JSON object" }, 400);
-    const settings = settingsOf(b, cur ?? { alerts: DEFAULT_ALERTS, digest_at: "08:00", utc_offset: 0, lang: "en" });
-    if (!settings) return c.json({ error: "invalid_input", hint: "lang: en or vi; utc_offset: minutes, -720 to 840; digest_at: HH:MM; alerts: {limits, auth, provider_down, digest} as booleans" }, 400);
+    const settings = settingsOf(b, cur ?? { alerts: DEFAULT_ALERTS, digest_at: "08:00", utc_offset: 0, lang: "en", ask: DEFAULT_ASK });
+    if (!settings)
+      return c.json({ error: "invalid_input", hint: "lang: en or vi; utc_offset: minutes, -720 to 840; digest_at: HH:MM; alerts: {limits, auth, provider_down, digest} as booleans; ask: {enabled, model, image_model, stt_model} with models as provider/model or combo/name" }, 400);
+    const sealMissing = () => c.json({ error: "not_configured", hint: "set the CONNECTIONS_KEY secret: 32 random bytes, base64" }, 500);
     if (!("bot_token" in b)) {
       if (!cur) return c.json({ error: "invalid_input", hint: "bot_token: the token @BotFather gave" }, 400);
-      const next: Config = { ...cur, ...settings };
+      const next = await withSystem(c.env, { ...cur, ...settings }, !cur.ask.enabled);
+      if (!next) return sealMissing();
       await saveConfig(c.env.DB, next);
       return c.json(view(next));
     }
@@ -556,7 +845,8 @@ export function telegramAdminRoutes(a: Hono<AppEnv>, upstream: Fetch): void {
     const hook = await tg(upstream, token, "setWebhook", { url: `${new URL(c.req.url).origin}/telegram/webhook`, secret_token: secret, allowed_updates: ["message"], drop_pending_updates: true });
     if (!hook.ok) return c.json({ error: "webhook_refused", message: hook.description, hint: "Telegram must reach this gateway over https on a public domain" }, 400);
     // The same bot again keeps its chat; another bot starts unpaired.
-    const next: Config = { token: sealed, secret, bot: { id: bot.id, username: bot.username }, chat: cur?.bot.id === bot.id ? cur.chat : null, pairing: newPairing(), ...settings };
+    const next = await withSystem(c.env, { token: sealed, secret, bot: { id: bot.id, username: bot.username }, chat: cur?.bot.id === bot.id ? cur.chat : null, pairing: newPairing(), ask_token: cur?.ask_token ?? null, ...settings }, !cur?.ask.enabled);
+    if (!next) return sealMissing();
     await saveConfig(c.env.DB, next);
     return c.json(view(next));
   });
@@ -585,19 +875,29 @@ export function telegramAdminRoutes(a: Hono<AppEnv>, upstream: Fetch): void {
       // Best effort: the settings go even when Telegram cannot be told.
       if (token !== null) await tg(upstream, token, "deleteWebhook", { drop_pending_updates: true });
     }
-    await c.env.DB.prepare("DELETE FROM setting WHERE key IN ('telegram', 'telegram_state')").run();
+    await c.env.DB.prepare("DELETE FROM setting WHERE key IN ('telegram', 'telegram_state', 'telegram_chat', 'telegram_seen')").run();
     return c.body(null, 204);
   });
 }
 
-/** Telegram's side: updates for the bot, accepted only with the webhook secret. Answers at once; the work follows. */
+/**
+ * Telegram's side: updates for the bot, accepted only with the webhook secret. The work is done before the answer
+ * (and kept alive past it), so a slow model is not cut off; Telegram sends an update again when the answer is
+ * slow, and a second copy is dropped (`firstTime`).
+ */
 export function telegramRoutes(app: Hono<AppEnv>, upstream: Fetch): void {
   app.post("/telegram/webhook", async (c) => {
     const cfg = await loadConfig(c.env.DB);
     const given = c.req.header("x-telegram-bot-api-secret-token") ?? "";
     if (!cfg || !given || !safeEqual(given, cfg.secret)) return c.json({ error: "not_found" }, 404);
     const update = (await c.req.json().catch(() => null)) as Update | null;
-    if (update) c.executionCtx.waitUntil(handleUpdate(c.env, upstream, cfg, update).catch(() => undefined));
+    if (update) {
+      // The bot's model requests are requests to this gateway, each with its own lifetime, not this one's.
+      const gw: Gateway = { inner: (req) => Promise.resolve(app.fetch(req, c.env, c.executionCtx)), origin: new URL(c.req.url).origin };
+      const work = handleUpdate(c.env, upstream, gw, cfg, update).catch(() => undefined);
+      c.executionCtx.waitUntil(work);
+      await work;
+    }
     return c.json({ ok: true });
   });
 }

@@ -9,7 +9,7 @@ const json = (body: unknown, status = 200) => new Response(body === null ? null 
 let calls: { method: string; url: string; body: unknown }[];
 let routes: Record<string, (body?: unknown) => Response>;
 
-const OFF: TelegramView = { configured: false, bot: null, chat: null, pairing: null, alerts: { limits: true, auth: true, provider_down: true, digest: true }, digest_at: "08:00", utc_offset: 0, lang: "en" };
+const OFF: TelegramView = { configured: false, bot: null, chat: null, pairing: null, alerts: { limits: true, auth: true, provider_down: true, digest: true }, digest_at: "08:00", utc_offset: 0, lang: "en", ask: { enabled: false, model: null, image_model: null, stt_model: null }, system: "telegram" };
 const PAIRING: TelegramView = { ...OFF, configured: true, bot: { username: "xdev_router_bot" }, pairing: { code: "K7M2QX9P", expires_at: 9_999_999_999 } };
 const PAIRED: TelegramView = { ...OFF, configured: true, bot: { username: "xdev_router_bot" }, chat: { name: "Duy" } };
 
@@ -97,5 +97,30 @@ describe("Telegram card", () => {
     fireEvent.click([...dialog.querySelectorAll("button")].find((b) => b.textContent === t("telegram.disconnect"))!);
     await screen.findByLabelText(t("telegram.token"));
     expect(calls.some((c) => c.method === "DELETE" && c.url === "/admin/telegram")).toBe(true);
+  });
+
+  it("chat with a model: off by default; on, it offers the system's models for chat, speech and images", async () => {
+    let view: TelegramView = PAIRED;
+    routes["GET /admin/telegram"] = () => json(view);
+    routes["PUT /admin/telegram"] = (body) => {
+      const ask = (body as { ask?: Partial<TelegramView["ask"]> }).ask ?? {};
+      view = { ...view, ask: { ...view.ask, ...ask } };
+      return json(view);
+    };
+    routes["GET /admin/chat/models?system=telegram"] = () => json({ object: "list", data: [{ id: "groq/openai/gpt-oss-20b" }, { id: "groq/whisper-large-v3-turbo" }] });
+    render(<TelegramCard />);
+    const sw = (await screen.findByRole("switch", { name: t("telegram.ask") })) as HTMLInputElement;
+    expect(sw.checked).toBe(false);
+    expect(screen.queryByRole("combobox", { name: t("telegram.ask.model") })).toBeNull();
+    fireEvent.click(sw);
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")!.body).toEqual({ ask: { enabled: true } }));
+    const box = (await screen.findByRole("combobox", { name: t("telegram.ask.model") })) as HTMLInputElement;
+    expect(screen.getByRole("combobox", { name: t("telegram.ask.stt") })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: t("telegram.ask.image") })).toBeTruthy();
+    await waitFor(() => expect(calls.some((c) => c.url === "/admin/chat/models?system=telegram")).toBe(true));
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "gpt-oss" } });
+    fireEvent.click(await screen.findByRole("option", { name: "groq/openai/gpt-oss-20b" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT").at(-1)!.body).toEqual({ ask: { model: "groq/openai/gpt-oss-20b" } }));
   });
 });

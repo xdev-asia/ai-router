@@ -365,8 +365,26 @@ Set up in the console, Settings, Telegram bot:
 | Provider with no account left | Every enabled connection of a provider is set aside for two checks in a row; and once more when it is back |
 | Daily summary | Once a day at the chosen local time: yesterday's use by provider, the accounts, and the ones under 30% left |
 
-- **Read-only.** No command changes the gateway. A chat that is not the paired one gets no answer; a group cannot
-  pair. The webhook answers `404` without Telegram's secret header.
+**Chat with a model** (off until turned on in the card). The bot then calls this gateway like any client, as the
+system `telegram` (made when chat is turned on; every model allowed until narrowed on the Systems page), so
+routing, fallback, the system's cap and its usage rows all apply.
+
+| In the chat | What happens |
+|---|---|
+| a plain message | Answered by the chat model, with the conversation so far (the last 20 messages; forgotten after 6 idle hours) |
+| `/new` | Starts a new conversation |
+| `/model`, `/model <provider>/<model>` | Says which model answers; changes it |
+| a voice message | Written out by the speech model, then answered. No speech model: not read |
+| `/img <what>` | Drawn by the image model and sent as a photo. No image model: off |
+
+- A model's answer is sent as plain text, so its Markdown or angle brackets cannot break the message.
+- The gateway token of `telegram` is the bot's alone, sealed in its settings. If the owner renews or deletes that
+  system, the bot says so; turning chat off and on gives it a new token.
+- Telegram sends an update again when the answer is slow; a second copy is dropped.
+
+- **The other commands are read-only.** No command changes the gateway, other than `/model` choosing the bot's own
+  chat model. A chat that is not the paired one gets no answer, and nothing it writes reaches a model; a
+  group cannot pair. The webhook answers `404` without Telegram's secret header.
 - **The clock is the health check.** A Worker run by `wrangler dev` has no cron, so each `GET /health` lets the bot
   check, at most once a minute (compose asks `/health` every 30 s). With no health checks there are no alerts.
 - **The token** is sealed with `CONNECTIONS_KEY` and never answered. The Bot API puts it in the URL, so a Telegram
@@ -375,7 +393,7 @@ Set up in the console, Settings, Telegram bot:
 | Admin path | |
 |---|---|
 | `GET /telegram` | `{configured, bot: {username}, chat: {name}, pairing: {code, expires_at}, alerts, digest_at, utc_offset, lang}` |
-| `PUT /telegram` | `{bot_token?, alerts?, digest_at?, utc_offset?, lang?}`. With `bot_token`: checks it and sets the webhook; `400 invalid_token`, `400 webhook_refused` |
+| `PUT /telegram` | `{bot_token?, alerts?, digest_at?, utc_offset?, lang?, ask?: {enabled, model, image_model, stt_model}}`. With `bot_token`: checks it and sets the webhook; `400 invalid_token`, `400 webhook_refused` |
 | `POST /telegram/pairing` | A new pairing code |
 | `POST /telegram/test` | Sends a test message; `409 not_paired` |
 | `DELETE /telegram` | Drops the webhook at Telegram and forgets the bot |

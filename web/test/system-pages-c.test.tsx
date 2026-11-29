@@ -264,7 +264,7 @@ describe("settings", () => {
     routes["GET /admin/combo-settings"] = () => json({ strategy: "fallback", sticky_limit: 3 });
     routes["GET /admin/timeouts"] = () => json({ first_byte_s: 300, idle_s: 300 });
     routes["GET /admin/sso"] = () => json(SSO_ENV);
-    routes["GET /admin/telegram"] = () => json({ configured: false, bot: null, chat: null, pairing: null, alerts: { limits: true, auth: true, provider_down: true, digest: true }, digest_at: "08:00", utc_offset: 0, lang: "en" });
+    routes["GET /admin/telegram"] = () => json({ configured: false, bot: null, chat: null, pairing: null, alerts: { limits: true, auth: true, provider_down: true, digest: true }, digest_at: "08:00", utc_offset: 0, lang: "en", ask: { enabled: false, model: null, image_model: null, stt_model: null }, system: "telegram" });
     routes["GET /admin/mcp-tokens"] = () => json([]);
   });
 
