@@ -340,6 +340,46 @@ keys: Gemini, NVIDIA NIM, Kimchi and API.airforce answered no plan and no limit 
 | `PUT /quota/hidden` | `{provider, names}`: rows the owner hid |
 | `GET /quota/:id/reset-credits`, `POST /quota/:id/reset-credit` | Codex reset credits: list them, spend one |
 
+## Telegram bot
+
+The owner's own bot: alerts, a daily summary and read-only commands in **one private chat** (`worker/telegram.ts`).
+Set up in the console, Settings, Telegram bot:
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and paste its token. The gateway checks it
+   (`getMe`), points the bot's webhook at `<this origin>/telegram/webhook` with a secret, and shows a pairing code.
+   Telegram must reach the gateway over https on a public domain ([A public domain](#a-public-domain)).
+2. Send `/start <code>` to the bot (or press Open in Telegram, then Start). The private chat that sends the code
+   becomes the bot's only chat. The code works once, for 15 minutes.
+
+| Command | Answer |
+|---|---|
+| `/status` | The build, how many accounts are on, and the ones set aside now with their last error |
+| `/quota` | Each account's plan, what it has used and when it starts again. Kept answers are used where asking costs a request ([Quota Tracker](#quota-tracker)) |
+| `/usage` | Requests, tokens and errors by provider, today and yesterday |
+| `/help` | The list |
+
+| Alert | Sent when |
+|---|---|
+| Key or sign-in refused | A connection's last error is a 401 or 403. Once for each time it happens |
+| Out of requests | A provider's headers say a connection has no request left until a reset at least 10 minutes away. Once per reset |
+| Provider with no account left | Every enabled connection of a provider is set aside for two checks in a row; and once more when it is back |
+| Daily summary | Once a day at the chosen local time: yesterday's use by provider, the accounts, and the ones under 30% left |
+
+- **Read-only.** No command changes the gateway. A chat that is not the paired one gets no answer; a group cannot
+  pair. The webhook answers `404` without Telegram's secret header.
+- **The clock is the health check.** A Worker run by `wrangler dev` has no cron, so each `GET /health` lets the bot
+  check, at most once a minute (compose asks `/health` every 30 s). With no health checks there are no alerts.
+- **The token** is sealed with `CONNECTIONS_KEY` and never answered. The Bot API puts it in the URL, so a Telegram
+  error is scrubbed of it.
+
+| Admin path | |
+|---|---|
+| `GET /telegram` | `{configured, bot: {username}, chat: {name}, pairing: {code, expires_at}, alerts, digest_at, utc_offset, lang}` |
+| `PUT /telegram` | `{bot_token?, alerts?, digest_at?, utc_offset?, lang?}`. With `bot_token`: checks it and sets the webhook; `400 invalid_token`, `400 webhook_refused` |
+| `POST /telegram/pairing` | A new pairing code |
+| `POST /telegram/test` | Sends a test message; `409 not_paired` |
+| `DELETE /telegram` | Drops the webhook at Telegram and forgets the bot |
+
 ## Token savers (off by default)
 
 Set for the whole gateway on the console's Token saver page (`PUT /admin/token-saver`), and per system with
