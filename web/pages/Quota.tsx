@@ -57,6 +57,8 @@ export interface QuotaReport {
   checked_at?: number;
   message: string | null;
   error: { status: number; message: string } | null;
+  /** "traffic": the provider is not asked; these are the limits its last answer carried. */
+  source?: "traffic";
 }
 
 interface QuotaList {
@@ -116,6 +118,7 @@ const WINDOW_BASE: Record<string, StringKey> = {
   free_requests: "quota.window.freeRequests",
   key_limit: "quota.window.keyLimit",
   credits: "quota.window.credits",
+  characters: "quota.window.characters",
   premium_interactions: "quota.window.premium",
   chat: "quota.window.chat",
   completions: "quota.window.completions",
@@ -301,6 +304,8 @@ export function Quota() {
   const notify = useNotify();
   const [list, reloadList] = useLoad<QuotaList>("/quota");
   const [providers] = useLoad<Provider[]>("/providers");
+  // Media providers (ElevenLabs, Zhipu, ...) are not in /providers: their names and marks come from /media.
+  const [media] = useLoad<{ media_providers?: { id: string; name: string; mark: string; color: string }[] }>("/media");
   const [reports, setReports] = useState<Reports>({});
   const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
   const [hidden, setHidden] = useState<Record<string, string[]>>({});
@@ -313,7 +318,14 @@ export function Quota() {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
   const rows = useMemo(() => (list.status === "ready" ? list.data.connections : []), [list]);
-  const info = useMemo(() => new Map((providers.status === "ready" ? providers.data : []).map((p) => [p.id, p])), [providers]);
+  const info = useMemo(
+    () =>
+      new Map<string, { name: string; mark?: string; color?: string }>([
+        ...(media.status === "ready" ? (media.data.media_providers ?? []) : []).map((p) => [p.id, p] as const),
+        ...(providers.status === "ready" ? providers.data : []).map((p) => [p.id, p] as const),
+      ]),
+    [providers, media],
+  );
   const order = list.status === "ready" ? list.data.providers : undefined;
 
   useEffect(() => {
@@ -517,6 +529,7 @@ export function Quota() {
             t("quota.group.accounts", { n: String(all.length), on: String(all.filter((c) => !c.disabled).length) }),
             about.noPlan ? t("quota.plan.unknown") : null,
             about.scope ? t("quota.scope", { model: about.scope }) : null,
+            all.some((c) => reports[c.id]?.source === "traffic") ? t("quota.fromTraffic") : null,
           ]
             .filter(Boolean)
             .join(" · ");
@@ -672,7 +685,7 @@ function Account(props: {
         ) : r?.message ? (
           <p className="quota-note">{r.message}</p>
         ) : windows.length === 0 ? (
-          <p className="quota-note">{r && r.windows.length > 0 ? t("quota.allHidden") : plan ? t("quota.planOnly") : t("quota.noWindows")}</p>
+          <p className="quota-note">{r && r.windows.length > 0 ? t("quota.allHidden") : plan ? t("quota.planOnly") : r?.source === "traffic" ? t("quota.noTraffic") : t("quota.noWindows")}</p>
         ) : (
           <ul className="quota-tiles">
             {windows.map((w) => {

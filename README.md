@@ -385,6 +385,15 @@ what the provider itself reports is shown:
 | `github` | `api.github.com/copilot_internal/user` | Copilot plan and SKU | the month's premium requests, with the reset date |
 | `deepseek` | `/user/balance` | not reported | balance per currency |
 | `ollama` | `ollama.com/api/me` | plan | not reported |
+| `elevenlabs` | `/v1/user/subscription` (`xi-api-key`) | tier | characters used of the month's limit, with the reset |
+| `deepgram` | `/v1/projects`, then its `/balances` (an owner or admin key) | project name | balance per unit |
+| `stability-ai`, `black-forest-labs`, `recraft`, `runwayml` | `/v1/user/balance`, `/v1/credits`, `/v1/users/me`, `/v1/organization` | not reported | credits left |
+| `huggingface` | `/api/whoami-v2` and `/api/settings/billing/credits` | PRO or free | USD credits left |
+| `fish-audio` | `/wallet/self/api-credit` | not reported | credits left |
+| `siliconflow` | `/v1/user/info` | not reported | balance (its reference names no currency) |
+| `venice` | `/api/v1/api_keys/rate_limits` | API tier | balance per currency (USD, DIEM) |
+| `synthetic` | `/v2/quotas` (not counted against the limits, by its docs) | subscription | requests used, with the renewal |
+| `vercel-ai-gateway` | `/v1/credits` | not reported | USD balance and what was used |
 
 Groq sends its limits only in the headers of an inference answer, never on the model list. Once real requests go
 through a Groq account, the page shows what Groq said with the last answer (`connection_limit`), at no cost. Before
@@ -393,13 +402,17 @@ page shows whichever is newer, with its age. The refresh buttons ask again; open
 not. A kept limit whose reset time has passed is
 shown as full again.
 
-The other connected providers are named under the list with their account counts. Checked on 2026-11-28 with real
-keys: Gemini, NVIDIA NIM, Kimchi and API.airforce answered no plan and no limit on any path tried.
+These are plain GETs with the inference key; the ones added on 2026-11-30 come from each provider's API reference and
+have not been called with a real key from here. Every other connected provider, media providers included, is listed
+too, after these. It is not asked: its rows are
+the limits its last answer to a real request carried (`x-ratelimit-*` headers, kept in `connection_limit` for routing),
+for the model of that request, at no cost. A provider whose answers carry none says so. Checked on 2026-11-28 with
+real keys: Gemini, NVIDIA NIM, Kimchi and API.airforce answered no plan and no limit on any path tried.
 
 | Admin path | Answer |
 |---|---|
-| `GET /quota` | `{providers, connections, hidden, others: [{provider, accounts}]}` |
-| `GET /quota/:id` | `{plan, tier: "free" \| "paid" \| null, seat, windows: [{name, kind, used, total, remaining_percent, reset_at, period_seconds, currency?}], limit_reached, reset_credits, scope, checked_at, message, error}`. `?refresh=1` asks the provider even where that costs a request |
+| `GET /quota` | `{providers, connections, hidden, others}`: every connection; `providers` names the ones with a quota API first; `others` is empty (kept for older consoles) |
+| `GET /quota/:id` | `{plan, tier: "free" \| "paid" \| null, seat, source?: "traffic", windows: [{name, kind, used, total, remaining_percent, reset_at, period_seconds, currency?}], limit_reached, reset_credits, scope, checked_at, message, error}`. `?refresh=1` asks the provider even where that costs a request |
 | `PUT /quota/hidden` | `{provider, names}`: rows the owner hid |
 | `GET /quota/:id/reset-credits`, `POST /quota/:id/reset-credit` | Codex reset credits: list them, spend one |
 

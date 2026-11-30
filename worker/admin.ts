@@ -33,6 +33,7 @@ import { getTokenSaver, mergeTokenSaver, saveTokenSaver } from "./settings";
 import { COMBO_TIMEOUTS_HINT, TIMEOUTS_HINT, getTimeouts, mergeTimeouts, readTimeoutsPatch, saveTimeouts, timeoutsPatch } from "./timeouts";
 import { STRATEGIES, configError, getComboSettings, isStrategy as isComboStrategy, mergeComboSettings, readConfig, resetCombo, saveComboSettings } from "./combo-strategy";
 import { currentMonth, monthRange } from "./usage";
+import { hasBalanceReader } from "./quota-balances";
 import { QUOTA_PROVIDERS, consumeResetCredit, codexResetCredits, fetchQuota, forgetQuota, getHiddenRows, isQuotaProvider, quotaConnection, setHiddenRows } from "./quota";
 
 const ID = /^[a-z][a-z0-9-]{1,31}$/;
@@ -398,13 +399,12 @@ export function adminRoutes(upstream: Upstream, idp: Idp, opts: { trusted?: bool
    * console turns accounts off and on with PATCH /connections/:id; nothing here changes a connection.
    */
   a.get("/quota", async (c) => {
-    const all = await listConnections(c.env.DB);
-    const connections = all.filter((x) => isQuotaProvider(x.provider));
-    // The other connected providers, with how many accounts each has: they report neither a plan nor a quota.
-    const counts = new Map<string, number>();
-    for (const x of all) if (!isQuotaProvider(x.provider)) counts.set(x.provider, (counts.get(x.provider) ?? 0) + 1);
-    const others = [...counts].map(([provider, accounts]) => ({ provider, accounts }));
-    return c.json({ providers: QUOTA_PROVIDERS, connections, hidden: await getHiddenRows(c.env.DB), others });
+    // Every connection: the providers with a quota API first, then the others, whose rows are the limits their
+    // answers carried (quota.ts trafficQuota). `others` stays for older consoles; it is empty now.
+    const connections = await listConnections(c.env.DB);
+    // Then the ones whose balance or plan is read from their own API (quota-balances.ts), then the rest.
+    const rest = [...new Set(connections.map((x) => x.provider).filter((p) => !isQuotaProvider(p)))].sort((a, b) => Number(hasBalanceReader(b)) - Number(hasBalanceReader(a)) || a.localeCompare(b));
+    return c.json({ providers: [...QUOTA_PROVIDERS, ...rest], connections, hidden: await getHiddenRows(c.env.DB), others: [] });
   });
 
   /** Rows the owner hid, per provider: `{provider, names}`; an empty list shows them all again. */

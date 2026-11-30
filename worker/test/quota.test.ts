@@ -44,17 +44,17 @@ const USAGE = {
 beforeEach(reset);
 
 describe("quota list", () => {
-  it("lists only the connections whose provider reports a quota, with no secret, and the hidden rows", async () => {
+  it("lists every connection, the providers with a quota API first, with no secret, and the hidden rows", async () => {
     const id = await codex();
     const groq = await keyed("groq", "gsk_test_quota_list_0001");
-    await keyed("openai", "sk-test-not-a-quota-provider");
+    const openai = await keyed("openai", "sk-test-not-a-quota-provider");
     const r = await adminCall(fakeUpstream(() => json({})), "GET", "/quota");
     expect(r.res.status).toBe(200);
     const body = JSON.parse(r.text) as { providers: string[]; connections: { id: string; provider: string }[]; hidden: Record<string, string[]> };
-    expect(body.providers).toEqual(["codex", "groq", "openrouter", "github", "deepseek", "ollama"]);
-    expect(body.connections.map((c) => c.id).sort()).toEqual([id, groq].sort());
+    expect(body.providers).toEqual(["codex", "groq", "openrouter", "github", "deepseek", "ollama", "openai"]);
+    expect(body.connections.map((c) => c.id).sort()).toEqual([id, groq, openai].sort());
     expect(body.hidden).toEqual({});
-    expect((body as unknown as { others: unknown }).others).toEqual([{ provider: "openai", accounts: 1 }]);
+    expect((body as unknown as { others: unknown }).others).toEqual([]);
     expect(r.text).not.toContain("secret");
     expect(r.text).not.toContain("gsk_test");
   });
@@ -66,7 +66,9 @@ describe("quota list", () => {
     expect(JSON.parse(put.text)).toEqual({ codex: ["review_session", "review_weekly"] });
     await adminCall(up, "PUT", "/quota/hidden", { provider: "groq", names: [] });
     expect(JSON.parse((await adminCall(up, "GET", "/quota")).text).hidden).toEqual({ codex: ["review_session", "review_weekly"] });
-    for (const bad of [{ provider: "openai", names: [] }, { provider: "codex", names: "x" }, { provider: "codex", names: [1] }, { provider: "codex", names: Array(51).fill("a") }]) {
+    await adminCall(up, "PUT", "/quota/hidden", { provider: "openai", names: ["Tokens"] });
+    expect(JSON.parse((await adminCall(up, "GET", "/quota")).text).hidden).toMatchObject({ openai: ["Tokens"] });
+    for (const bad of [{ provider: "Not a provider!", names: [] }, { provider: "codex", names: "x" }, { provider: "codex", names: [1] }, { provider: "codex", names: Array(51).fill("a") }]) {
       expect((await adminCall(up, "PUT", "/quota/hidden", bad)).res.status).toBe(400);
     }
   });
@@ -213,10 +215,27 @@ describe("API-key quotas", () => {
     expect(q.windows).toEqual([{ name: "Balance (USD)", kind: "balance", used: 0, total: 4.2, remaining_percent: 100, reset_at: null, period_seconds: null, currency: "USD" }]);
   });
 
-  it("answers 404 for a connection whose provider reports no quota, or none at all", async () => {
+  it("reads a provider with no quota API from the limits its answers carried, without asking it", async () => {
     const id = await keyed("openai", "sk-test-no-quota-here-01");
     const up = fakeUpstream(() => json({}));
-    expect((await adminCall(up, "GET", `/quota/${id}`)).res.status).toBe(404);
+    let q = JSON.parse((await adminCall(up, "GET", `/quota/${id}`)).text);
+    expect(q).toMatchObject({ source: "traffic", windows: [], message: null, error: null });
+    await env.DB.prepare(
+      "INSERT INTO connection_limit (connection, model, requests_limit, requests_remaining, requests_reset_at, tokens_limit, tokens_remaining, tokens_reset_at, seen_at) VALUES (?, 'gpt-5-mini', 500, 125, NULL, 200000, 200000, NULL, ?)",
+    )
+      .bind(id, Math.floor(Date.now() / 1000))
+      .run();
+    q = JSON.parse((await adminCall(up, "GET", `/quota/${id}?refresh=1`)).text);
+    expect(q).toMatchObject({ source: "traffic", scope: "gpt-5-mini", limit_reached: false });
+    expect(q.windows).toEqual([
+      { name: "Requests", kind: "count", used: 375, total: 500, remaining_percent: 25, reset_at: null, period_seconds: null },
+      { name: "Tokens", kind: "count", used: 0, total: 200000, remaining_percent: 100, reset_at: null, period_seconds: null },
+    ]);
+    expect(up.calls).toHaveLength(0);
+  });
+
+  it("answers 404 for no connection, and for Codex credits on another provider", async () => {
+    const up = fakeUpstream(() => json({}));
     expect((await adminCall(up, "GET", "/quota/nope")).res.status).toBe(404);
     const groq = await keyed("groq", "gsk_test_quota_groq_0003");
     expect((await adminCall(up, "GET", `/quota/${groq}/reset-credits`)).res.status).toBe(404);
