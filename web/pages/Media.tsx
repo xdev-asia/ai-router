@@ -42,8 +42,10 @@ export interface MediaApiProvider {
   mark: string;
   alias: string | null;
   key_url: string;
-  /** "aws": ACCESS_KEY_ID:SECRET[:REGION]; "playht": USER_ID:API_KEY; "plain": the key as given. */
-  key_format: "plain" | "aws" | "playht";
+  /** "aws": ACCESS_KEY_ID:SECRET[:REGION]; "playht": USER_ID:API_KEY; "cloudflare": ACCOUNT_ID:API_TOKEN; "plain": the key as given. */
+  key_format: "plain" | "aws" | "playht" | "cloudflare";
+  /** The free use the provider offers, when it has some. */
+  free?: string | null;
   kinds: string[];
   models: Record<string, string[]>;
   connections: number;
@@ -67,6 +69,7 @@ export function mediaKeyOk(format: MediaApiProvider["key_format"], raw: string):
   const key = raw.trim();
   if (!key || key.length > 4096) return false;
   if (format === "playht") return /^[^:\s]+:[^:\s]+$/.test(key);
+  if (format === "cloudflare") return /^[0-9a-f]{32}:[^:\s]+$/i.test(key);
   if (format === "aws") {
     const [id, secret, region = "us-east-1", ...more] = key.split(":");
     return !more.length && /^[A-Z0-9]{16,128}$/.test(id) && !!secret && secret.length >= 16 && !/\s/.test(secret) && /^[a-z0-9-]{4,30}$/.test(region);
@@ -78,6 +81,7 @@ const KEY_HINT: Record<MediaApiProvider["key_format"], StringKey> = {
   plain: "media.keyHint",
   aws: "media.keyHintAws",
   playht: "media.keyHintPlayht",
+  cloudflare: "media.keyHintCloudflare",
 };
 
 const REASON: Record<UnsupportedReason, StringKey> = {

@@ -4,14 +4,19 @@
  * targets, and /v1/models does not list them. `model` on a media path is `<id or alias>/<model>`.
  */
 import { voyageEmbeddings, jinaEmbeddings, type EmbeddingsAdapter } from "./embeddings";
-import { bflImages, falImages, huggingfaceImages, minimaxImages, recraftImages, runwayImages, stabilityImages, type ImageAdapter } from "./images";
-import { awsKeyParts, cartesiaSpeech, elevenlabsSpeech, fishSpeech, inworldSpeech, minimaxSpeech, playhtSpeech, pollySpeech, type SpeechAdapter } from "./speech";
+import { bflImages, falImages, huggingfaceImages, minimaxImages, recraftImages, runwayImages, stabilityImages, workersAiImages, zhipuImages, type ImageAdapter } from "./images";
+import { cloudflareKeyParts } from "./common";
+import { awsKeyParts, cartesiaSpeech, elevenlabsSpeech, fishSpeech, fptSpeech, geminiSpeech, inworldSpeech, minimaxSpeech, playhtSpeech, pollySpeech, workersAiSpeech, type SpeechAdapter } from "./speech";
+import { zhipuVideo, type VideoAdapter } from "./video";
 import { assemblyaiTranscription, deepgramTranscription, elevenlabsTranscription, huggingfaceTranscription, type TranscriptionAdapter } from "./transcription";
 
-export type MediaKindName = "embeddings" | "images" | "speech" | "transcription";
+export type MediaKindName = "embeddings" | "images" | "speech" | "transcription" | "video";
 
-/** How the key is written: `plain`, `aws` (ACCESS_KEY_ID:SECRET[:REGION]) or `playht` (USER_ID:API_KEY). */
-export type KeyFormat = "plain" | "aws" | "playht";
+/**
+ * How the key is written: `plain`, `aws` (ACCESS_KEY_ID:SECRET[:REGION]), `playht` (USER_ID:API_KEY) or
+ * `cloudflare` (ACCOUNT_ID:API_TOKEN).
+ */
+export type KeyFormat = "plain" | "aws" | "playht" | "cloudflare";
 
 interface Entry<A> {
   models: readonly string[];
@@ -31,7 +36,10 @@ export interface MediaProvider {
     transcription?: Entry<TranscriptionAdapter>;
     images?: Entry<ImageAdapter>;
     embeddings?: Entry<EmbeddingsAdapter>;
+    video?: Entry<VideoAdapter>;
   };
+  /** Free use the provider offers, as its own pages said when it was added (the console shows it). */
+  free?: string;
 }
 
 const MINIMAX_SPEECH = ["speech-2.8-hd", "speech-2.8-turbo", "speech-2.6-hd", "speech-2.6-turbo", "speech-02-hd", "speech-02-turbo", "speech-01-hd", "speech-01-turbo"];
@@ -212,6 +220,56 @@ export const MEDIA_PROVIDERS: readonly MediaProvider[] = [
     keyFormat: "aws",
     kinds: { speech: { models: ["standard", "neural", "long-form", "generative"], run: pollySpeech } },
   },
+  // Free ones, added 2026-11-30 from the providers' own docs. None has been called against the live service here.
+  {
+    id: "zhipu",
+    name: "Zhipu BigModel",
+    color: "#3859FF",
+    mark: "ZP",
+    alias: "bigmodel",
+    keyUrl: "https://open.bigmodel.cn/usercenter/apikeys",
+    keyFormat: "plain",
+    free: "cogview-3-flash and cogvideox-flash are free (open.bigmodel.cn)",
+    kinds: {
+      images: { models: ["cogview-3-flash", "cogview-4", "cogview-4-250304", "glm-image"], run: zhipuImages },
+      video: { models: ["cogvideox-flash", "cogvideox-2", "cogvideox-3"], run: zhipuVideo },
+    },
+  },
+  {
+    id: "workers-ai",
+    name: "Cloudflare Workers AI",
+    color: "#F38020",
+    mark: "WA",
+    alias: "cf",
+    keyUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    keyFormat: "cloudflare",
+    free: "10,000 neurons a day, reset at 00:00 UTC",
+    kinds: {
+      images: { models: ["black-forest-labs/flux-1-schnell", "leonardo/lucid-origin", "leonardo/phoenix-1.0"], run: workersAiImages },
+      speech: { models: ["deepgram/aura-2-en", "deepgram/aura-2-es", "deepgram/aura-1"], run: workersAiSpeech },
+    },
+  },
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    color: "#4285F4",
+    mark: "GE",
+    keyUrl: "https://aistudio.google.com/app/apikey",
+    keyFormat: "plain",
+    free: "the TTS models are free of charge on the Gemini API free tier, within its rate limits",
+    kinds: { speech: { models: ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"], run: geminiSpeech } },
+  },
+  {
+    id: "fpt-ai",
+    name: "FPT.AI",
+    color: "#F26F21",
+    mark: "FP",
+    alias: "fpt",
+    keyUrl: "https://console.fpt.ai",
+    keyFormat: "plain",
+    free: "100,000 characters a month (Vietnamese voices)",
+    kinds: { speech: { models: ["v5"], run: fptSpeech } },
+  },
   {
     id: "voyage-ai",
     name: "Voyage AI",
@@ -270,11 +328,12 @@ export const mediaProviderOfPrefix = (prefix: string): { provider: MediaProvider
   return a ? { provider: a, byAlias: true } : null;
 };
 
-export const kindsOf = (p: MediaProvider): MediaKindName[] => (["embeddings", "images", "speech", "transcription"] as const).filter((k) => p.kinds[k]);
+export const kindsOf = (p: MediaProvider): MediaKindName[] => (["embeddings", "images", "video", "speech", "transcription"] as const).filter((k) => p.kinds[k]);
 
 /** Why `key` cannot be this provider's key, or null when it can. */
 export function keyFormatError(p: MediaProvider, key: string): string | null {
   if (p.keyFormat === "aws") return awsKeyParts(key) ? null : "api_key: ACCESS_KEY_ID:SECRET_ACCESS_KEY, optionally :REGION";
+  if (p.keyFormat === "cloudflare") return cloudflareKeyParts(key) ? null : "api_key: ACCOUNT_ID:API_TOKEN (the account id is 32 hex characters)";
   if (p.keyFormat === "playht") return /^[^:\s]+:[^:\s]+$/.test(key) ? null : "api_key: USER_ID:API_KEY";
   return /\s/.test(key) ? "api_key: no spaces" : null;
 }

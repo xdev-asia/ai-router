@@ -233,3 +233,20 @@ export async function imageAsB64(call: Call, url: string, provider: string): Pro
   if (buf.length > MAX_IMAGE) throw new MediaError(502, `the image from ${provider} is larger than 20 MB`, { final: true });
   return bytesToB64(buf);
 }
+
+/** `ACCOUNT_ID:API_TOKEN` of a Cloudflare account (Workers AI), or null. */
+export function cloudflareKeyParts(key: string): { accountId: string; token: string } | null {
+  const m = /^([0-9a-f]{32}):([^:\s]+)$/i.exec(key);
+  return m ? { accountId: m[1]!.toLowerCase(), token: m[2]! } : null;
+}
+
+/** The REST URL of a Workers AI model, and its auth header. */
+export function workersAiRequest(call: Call, body: unknown): Request {
+  const parts = cloudflareKeyParts(call.key);
+  if (!parts) throw new MediaError(401, "the Cloudflare key is not ACCOUNT_ID:API_TOKEN");
+  return new Request(`https://api.cloudflare.com/client/v4/accounts/${parts.accountId}/ai/run/@cf/${safePath(call.model)}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${parts.token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}

@@ -1018,6 +1018,7 @@ export const en = {
   "media.keyHint": "Sent once and stored sealed; it is never shown again.",
   "media.keyHintAws": "ACCESS_KEY_ID:SECRET_ACCESS_KEY, then :REGION if not us-east-1. Sent once and stored sealed.",
   "media.keyHintPlayht": "USER_ID:API_KEY. Sent once and stored sealed.",
+  "media.keyHintCloudflare": "ACCOUNT_ID:API_TOKEN, a token with Workers AI read and edit. Sent once and stored sealed.",
   "media.apiKeyBad": "This key does not have the shape the provider uses.",
   "media.notConfigured": "The gateway cannot store keys: set the CONNECTIONS_KEY secret first.",
   "media.keySaved": "{name} key added",

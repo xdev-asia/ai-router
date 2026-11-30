@@ -170,7 +170,7 @@ function mediaTarget(raw: unknown, kind: Kind["kind"]): MediaTarget | Response |
   const chat = parseModel(raw);
   if (found.byAlias && chat) return null;
   const k = kind as MediaKindName;
-  if (kind === "video" || !found.provider.kinds[k]) {
+  if (!found.provider.kinds[k]) {
     if (chat) return null;
     return errorResponse(400, `${found.provider.name} does not offer ${kind} here`, "invalid_request_error", "model_not_supported");
   }
@@ -191,6 +191,7 @@ async function sendMedia(c: Context<AppEnv>, upstream: Upstream, system: System,
       return p.kinds.transcription!.run(body.data, call);
     }
     if (body.kind !== "json") throw badRequest("body must be a JSON object");
+    if (kind === "video") return p.kinds.video!.run.create(body.data, call);
     return p.kinds[kind]!.run(body.data, call);
   };
 
@@ -218,6 +219,7 @@ async function sendMedia(c: Context<AppEnv>, upstream: Upstream, system: System,
       return res;
     }
     c.executionCtx.waitUntil(noteSuccess(c.env.DB, cand, now));
+    if (kind === "video") await rememberVideoJob(c.env.DB, result.res, system.id, p.id, cand.connection, now);
     record(c, system, result.res, false, Promise.resolve({ ...EMPTY, model: name, input_tokens: result.tokens ?? 0 }), p.id);
     return result.res;
   }
@@ -250,6 +252,8 @@ async function getVideo(c: Context<AppEnv>, upstream: Upstream, gateError: (g: G
     ? await c.env.DB.prepare("SELECT provider, connection FROM video_job WHERE id = ? AND system_id = ?").bind(id, g.system.id).first<{ provider: ProviderId; connection: string | null }>()
     : null;
   if (!job) return errorResponse(404, `no video job ${id}`, "invalid_request_error", "not_found");
+  const media = mediaProvider(job.provider);
+  if (media?.kinds.video) return getMediaVideo(c, upstream, g.system.id, media, job.connection, id, content);
   const def = providerDef(job.provider);
   if (!def.baseUrl) return errorResponse(404, `no video job ${id}`, "invalid_request_error", "not_found");
   const cand = (await candidatesFor(c.env, job.provider, g.system.id, Math.floor(Date.now() / 1000), upstream)).find((x) => x.connection === job.connection);
@@ -261,6 +265,20 @@ async function getVideo(c: Context<AppEnv>, upstream: Upstream, gateError: (g: G
     return passThrough(up);
   } catch {
     return errorResponse(502, `could not reach ${job.provider}`, "api_error");
+  }
+}
+
+/** A media-only provider's video job: its state, or its MP4, through the account that made it. */
+async function getMediaVideo(c: Context<AppEnv>, upstream: Upstream, systemId: string, p: MediaProvider, connection: string | null, id: string, content: boolean): Promise<Response> {
+  const cand = (await candidatesFor(c.env, p.id, systemId, Math.floor(Date.now() / 1000), upstream)).find((x) => x.connection === connection);
+  const key = cand ? await cand.key() : null;
+  if (typeof key !== "string") return errorResponse(410, "the account that made this video is gone or cannot be used", "invalid_request_error", "not_found");
+  const call = { key, model: "", fetch: upstream };
+  try {
+    return await (content ? p.kinds.video!.run.content(id, call) : p.kinds.video!.run.status(id, call));
+  } catch (e) {
+    const err = e instanceof MediaError ? e : new MediaError(502, `${p.name} answered something unexpected`);
+    return errorResponse(err.status, scrub(err.message, key), errorType(err.status), err.status === 504 ? "timeout" : null);
   }
 }
 
@@ -291,6 +309,7 @@ export function mediaAdminRoutes(a: Hono<AppEnv>): void {
           alias: p.alias ?? null,
           key_url: p.keyUrl,
           key_format: p.keyFormat,
+          free: p.free ?? null,
           kinds: kindsOf(p),
           models: Object.fromEntries(kindsOf(p).map((k) => [k, p.kinds[k]!.models])),
           connections: n,

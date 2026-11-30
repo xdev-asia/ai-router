@@ -1020,6 +1020,7 @@ export const vi: Record<keyof typeof en, string> = {
   "media.keyHint": "Gửi một lần và lưu dạng niêm phong; không bao giờ hiện lại.",
   "media.keyHintAws": "ACCESS_KEY_ID:SECRET_ACCESS_KEY, thêm :REGION nếu không phải us-east-1. Gửi một lần và lưu dạng niêm phong.",
   "media.keyHintPlayht": "USER_ID:API_KEY. Gửi một lần và lưu dạng niêm phong.",
+  "media.keyHintCloudflare": "ACCOUNT_ID:API_TOKEN, token có quyền Workers AI đọc và sửa. Gửi một lần và lưu dạng niêm phong.",
   "media.apiKeyBad": "Key này không đúng dạng nhà cung cấp dùng.",
   "media.notConfigured": "Gateway chưa lưu được key: hãy đặt secret CONNECTIONS_KEY trước.",
   "media.keySaved": "Đã thêm key {name}",
