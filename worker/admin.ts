@@ -19,6 +19,7 @@ import { studioAdminRoutes } from "./studio";
 import { requestDetailRoutes } from "./request-details";
 import { backupRoutes } from "./backup";
 import { logRoutes } from "./logs";
+import { fineTuningAdminRoutes } from "./fine-tuning";
 import { mediaAdminRoutes } from "./media";
 import { telegramAdminRoutes } from "./telegram";
 import { providerHeaderRoutes } from "./provider-headers";
@@ -585,6 +586,7 @@ export function adminRoutes(upstream: Upstream, idp: Idp, opts: { trusted?: bool
   providerHeaderRoutes(a);
   webToolAdminRoutes(a, upstream);
   mediaAdminRoutes(a);
+  fineTuningAdminRoutes(a);
   telegramAdminRoutes(a, upstream);
   a.get("/settings/info", async (c) => {
     const e = c.env;

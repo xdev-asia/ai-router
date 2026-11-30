@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "./env";
+import { fineTuningRoutes } from "./fine-tuning";
 import { mediaRoutes } from "./media";
 import { listModels } from "./models";
 import { checkSystem, type GateFailure, type Upstream } from "./proxy";
@@ -62,8 +63,9 @@ export function openaiRoutes(upstream: Upstream): Hono<AppEnv> {
   r.get("/v1", models);
 
   mediaRoutes(r, upstream, gateError);
+  fineTuningRoutes(r, upstream, gateError);
   webToolRoutes(r, upstream, gateError);
 
-  r.all("*", () => errorResponse(404, "this gateway serves /v1/chat/completions, /v1/responses, /v1/models, media (/v1/embeddings, /v1/images/generations, /v1/videos, /v1/audio/*) and /v1/search, /v1/fetch here", "invalid_request_error", "not_found"));
+  r.all("*", () => errorResponse(404, "this gateway serves /v1/chat/completions, /v1/responses, /v1/models, media (/v1/embeddings, /v1/images/generations, /v1/videos, /v1/audio/*), fine-tuning (/v1/files, /v1/fine_tuning/jobs) and /v1/search, /v1/fetch here", "invalid_request_error", "not_found"));
   return r;
 }

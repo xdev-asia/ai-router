@@ -196,6 +196,34 @@ for the MP4. The gateway notes which provider and account made each job (`video_
 that account, for the system that made the job only (any other: 404). A scene whose video fails becomes an image,
 and the studio says why.
 
+## Fine-tuning
+
+OpenAI's fine-tuning API on the same surface: `POST /v1/files` (multipart `file`, `purpose`, and `provider`), then
+`POST /v1/fine_tuning/jobs` with `model: "<provider>/<base model>"` and the file's id, then
+`GET /v1/fine_tuning/jobs[/<id>[/events|/checkpoints]]` and `POST /v1/fine_tuning/jobs/<id>/cancel`. `GET /v1/files`,
+`GET /v1/files/<id>[/content]` and `DELETE /v1/files/<id>` work on the files this system uploaded.
+
+| `provider` | Goes to | Notes |
+|---|---|---|
+| `openai` | api.openai.com | OpenAI stops new self-serve jobs on 2026-12-15 (its deprecation page); models made before keep working until their base model retires |
+| `nebius` | api.tokenfactory.nebius.com (Token Factory, not the chat provider's host) | `hyperparameters` takes `lora`, `lora_r`, `lora_alpha`, `context_length`, `packing`; `learning_rate` is absolute. The result runs on a dedicated endpoint only |
+| `together` | api.together.xyz, translated: `/files/upload`, `/fine-tunes`; `method` becomes `training_method`, the hyperparameters top-level fields | Fields of Together's own (`training_type`, `lora_r`, ...) are passed on. The result runs on a dedicated endpoint, billed per minute while it runs, on another host: add it as a custom provider |
+| a custom provider in OpenAI format | its base URL | taken to speak OpenAI's API |
+
+None of these has been called against the live service from here. No provider offers fine-tuning for free.
+
+Each file and job belongs to the account that made it: the gateway notes which (`ft_file`, `ft_job`), sends the job and
+every later call through that account, and answers 404 to any other system. A file is at most 95 MB (a Worker's request
+limit); its SHA-256 is kept, so the same dataset is known again. When a job succeeds its model is added to `ft_model`,
+pinned to that account: `<provider>/<fine_tuned_model>` (the job answers it in that form) is called like any model, and
+only that account is asked.
+
+Models trained elsewhere, such as on the Mac ([mac/finetune/](mac/finetune/)), are registered with where their files
+are kept, for the record (they are not pinned): `POST /admin/fine-tuned-models` with `provider`, `model`, `base_model`,
+`kind` (`hosted`, `adapter`, `fused`, `gguf`, `voice`), and optionally `artifact_uri` (`r2://`, `hf://`, `file://`,
+`s3://`, `https://`), `artifact_sha256`, `artifact_bytes`, `artifact_format`, `quant`, `dataset_sha256`, `notes`.
+`GET /admin/fine-tuning` lists jobs and models; `DELETE /admin/fine-tuned-models/<provider>/<model>` removes one.
+
 ## Model sync
 
 The model lists in `worker/model-catalog.ts` are fixed when the catalog is made. A provider's own list can be synced
@@ -650,13 +678,14 @@ connections and usage stored in the Worker's D1 are not there.
 
 Docker on a Mac has no GPU, so local models run on macOS itself, next to the stack. The gateway reaches them as
 custom providers at `http://host.docker.internal:<port>/v1`: a custom provider may use plain http when its host is
-local ([Admin API](#admin-api), `POST /custom-providers`). [mac/](mac/) has two launchd daemons. Both run as the
-user who installs them, listen on `127.0.0.1` only and start at boot, with no sign-in needed.
+local ([Admin API](#admin-api), `POST /custom-providers`). [mac/](mac/) has three launchd daemons. Each runs as the
+user who installs it, listen on `127.0.0.1` only and start at boot, with no sign-in needed.
 
 | Daemon | What | Custom provider | Model |
 |---|---|---|---|
 | Ollama | `ollama serve` on the Metal GPU. One model loaded at a time, freed after 5 idle minutes | `local`, `http://host.docker.internal:11434/v1` | `local/<ollama model>`, such as `local/qwen3:8b` |
 | [mac-tts](mac/mac-tts.py) | `/v1/audio/speech` on macOS `say` and ffmpeg (mp3, wav, aac, opus, flac, pcm; `speed` 0.25 to 4). `voice` is any name `say -v '?'` lists. An OpenAI voice name means Linh (vi_VN) | `mac`, `http://host.docker.internal:8795/v1` | `mac/linh` |
+| [vieneu-tts](mac/vieneu/) | `/v1/audio/speech` on VieNeu-TTS v3 Turbo (Apache-2.0, code and weights), ONNX on the CPU, Vietnamese. 25 preset voices (default Hải Đăng) and voices cloned from 3–8 s clips; formats and `speed` as mac-tts. An OpenAI voice name means the default voice | `vieneu`, `http://host.docker.internal:8796/v1` | `vieneu/vieneu-v3-turbo` |
 
 ```sh
 brew install ollama ffmpeg
@@ -668,6 +697,17 @@ Then in the console, Providers, add the two custom providers (format OpenAI). Gi
 because neither checks it, and sync its models. In Clip Studio, `tts_model: mac/linh` and `voice: Linh` give a
 Vietnamese voice with no quota. Run `install.sh` again after pulling a new `mac-tts.py`. Logs are in
 `~/Library/Logs/ollama.log` and `~/Library/Logs/mac-tts.log`.
+
+`sudo mac/install.sh vieneu` (needs `brew install uv`) sets up VieNeu-TTS; it is not in the default `all` because its
+first start downloads about 640 MB of weights. Log: `~/Library/Logs/vieneu-tts.log`. Its speed on the M1 has not been
+measured. Cloning a voice and fine-tuning it on a rented GPU: [mac/vieneu/README.md](mac/vieneu/README.md).
+
+[mac/finetune/](mac/finetune/README.md) fine-tunes a small model on the Mac with mlx-lm (QLoRA on a 4-bit base: 1B and
+3B fit in 16 GB, 7B to 8B is tight), fuses it, quantizes it to GGUF with llama.cpp and loads it into Ollama as
+`ft-<name>`, which the gateway calls as `local/ft-<name>`. `mac/finetune/ft.sh setup` once, then
+`ft.sh all <name> <base model> <data dir>`. Each run keeps its data, adapter, GGUF and a `manifest.json` (hashes,
+sizes, hyperparameters, timings) in `~/ai-router/finetune/runs/<name>/`. `ft.sh register <name>` prints the body for
+`POST /admin/fine-tuned-models` ([Fine-tuning](#fine-tuning)). None of it has been run on the Mac yet.
 
 On the M1 Mac mini (16 GB), measured 2026-11-28: `qwen3:8b` writes about 11 tokens a second, with about 6 s to load.
 It thinks before answering unless the request has `"reasoning_effort": "none"`. mac-tts speaks a sentence in about

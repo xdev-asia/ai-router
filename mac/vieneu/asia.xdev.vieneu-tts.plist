@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- vieneu-tts as a launchd daemon. install.sh fills in __USER__ and __HOME__. The first start downloads the model. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>asia.xdev.vieneu-tts</string>
+  <key>ProgramArguments</key>
+  <array><string>__HOME__/ai-router/vieneu/venv/bin/python</string><string>-I</string><string>__HOME__/ai-router/vieneu/vieneu-tts.py</string></array>
+  <key>UserName</key><string>__USER__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+    <key>VIENEU_TTS_PORT</key><string>8796</string>
+    <key>VIENEU_TTS_VOICES_DIR</key><string>__HOME__/ai-router/vieneu/voices</string>
+    <key>HF_HUB_DISABLE_TELEMETRY</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- A failed start (no network for the first download) is retried every 30 s, not every 10. -->
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/vieneu-tts.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/vieneu-tts.log</string>
+</dict>
+</plist>
