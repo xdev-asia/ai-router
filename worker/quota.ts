@@ -3,6 +3,7 @@ import { PROXY_ERROR_HEADER, codexDestinationFor } from "./proxy-pools";
 import { connectionAccess, type ConnectionAccess } from "./connections";
 import type { Env } from "./env";
 import { latestLimits, parseGoDuration, type Limits } from "./limits";
+import { BALANCE_READERS, hasBalanceReader } from "./quota-balances";
 import { COPILOT_HEADERS } from "./oauth";
 import { providerDef } from "./providers";
 
@@ -63,6 +64,8 @@ export interface QuotaReport {
   checked_at: number;
   /** Connected, but nothing to show (and why). */
   message: string | null;
+  /** "traffic": not asked; read from the limits the provider's answers carried (trafficQuota). */
+  source?: "traffic";
   error: { status: number; message: string } | null;
 }
 
@@ -493,14 +496,34 @@ async function deepseekQuota(upstream: Fetch, key: string): Promise<QuotaReport>
 
 // --- Entry -----------------------------------------------------------------------------------------------------
 
-/** The connection, when its provider reports a quota; null otherwise (404). */
+/** The connection, of any provider; null when there is none (404). */
 export async function quotaConnection(env: Env, upstream: Fetch, id: string): Promise<ConnectionAccess | null> {
-  const conn = await connectionAccess(env, upstream, id);
-  return conn && isQuotaProvider(conn.provider) ? conn : null;
+  return connectionAccess(env, upstream, id);
+}
+
+/**
+ * A provider that is not asked (it has no quota API, or none is wired here): what its last answers to real requests
+ * said about the account's limits (connection_limit, limits.ts), at no cost. Its rows are those of the model last
+ * used; a provider that sends no limit headers has none, and says so.
+ */
+export async function trafficQuota(db: D1Database, id: string): Promise<QuotaReport> {
+  const seen = await latestLimits(db, id);
+  if (!seen) return report({ source: "traffic" });
+  const window = (name: string, limit: number | null, left: number | null, reset_at: number | null): QuotaWindow[] =>
+    limit === null || left === null ? [] : [{ name, kind: "count", used: Math.max(0, limit - left), total: limit, remaining_percent: limit > 0 ? round2(clamp((left / limit) * 100)) : 0, reset_at, period_seconds: null }];
+  const windows = [...window("Requests", seen.requests_limit, seen.requests_remaining, seen.requests_reset_at), ...window("Tokens", seen.tokens_limit, seen.tokens_remaining, seen.tokens_reset_at)];
+  return agedReport(report({ source: "traffic", scope: seen.model, windows, limit_reached: windows.some((w) => w.remaining_percent <= 0), checked_at: seen.seen_at }), nowS());
 }
 
 /** `refresh`: ask the provider even when that costs a request (Groq); otherwise a kept answer is used when there is one. */
 export async function fetchQuota(env: Env, upstream: Fetch, conn: ConnectionAccess, refresh = false): Promise<QuotaReport> {
+  if (!isQuotaProvider(conn.provider)) {
+    if (!hasBalanceReader(conn.provider)) return trafficQuota(env.DB, conn.id);
+    const key = await conn.key();
+    if (key === null) return failed(0, "the stored key cannot be opened (CONNECTIONS_KEY changed)");
+    if (typeof key !== "string") return failed(key.status, key.error);
+    return BALANCE_READERS[conn.provider]!(upstream, key);
+  }
   if (conn.provider === "codex") return codexQuota(env, upstream, conn);
   if (conn.provider === "github") return copilotQuota(upstream, conn);
   const key = await conn.key();
@@ -514,7 +537,8 @@ export async function fetchQuota(env: Env, upstream: Fetch, conn: ConnectionAcce
 
 // --- Hidden rows (FR-QUO-10) -----------------------------------------------------------------------------------
 
-export type HiddenRows = Partial<Record<QuotaProvider, string[]>>;
+export type HiddenRows = Record<string, string[]>;
+const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_HIDDEN = 50;
 
 export async function getHiddenRows(db: D1Database): Promise<HiddenRows> {
@@ -524,7 +548,7 @@ export async function getHiddenRows(db: D1Database): Promise<HiddenRows> {
     const v = JSON.parse(row.value) as unknown;
     if (!isObj(v)) return {};
     const out: HiddenRows = {};
-    for (const p of QUOTA_PROVIDERS) {
+    for (const p of Object.keys(v).filter((k) => PROVIDER_ID.test(k))) {
       const names = v[p];
       if (Array.isArray(names) && names.length > 0 && names.every((n) => typeof n === "string")) out[p] = names as string[];
     }
@@ -536,7 +560,7 @@ export async function getHiddenRows(db: D1Database): Promise<HiddenRows> {
 
 /** Sets the hidden rows of one provider; null when the input is not valid. */
 export async function setHiddenRows(db: D1Database, provider: unknown, names: unknown): Promise<HiddenRows | null> {
-  if (!isQuotaProvider(provider) || !Array.isArray(names) || names.length > MAX_HIDDEN) return null;
+  if (typeof provider !== "string" || !PROVIDER_ID.test(provider) || !Array.isArray(names) || names.length > MAX_HIDDEN) return null;
   if (!names.every((n) => typeof n === "string" && n !== "" && n.length <= 100)) return null;
   const next = { ...(await getHiddenRows(db)) };
   if (names.length === 0) delete next[provider];

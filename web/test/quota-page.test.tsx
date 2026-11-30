@@ -102,4 +102,26 @@ describe("quota page", () => {
     fireEvent.click(screen.getByRole("button", { name: t("quota.refreshAll") }));
     await waitFor(() => expect(calls.filter((c) => c.endsWith("?refresh=1")).sort()).toEqual(["GET /admin/quota/c1?refresh=1", "GET /admin/quota/g1?refresh=1", "GET /admin/quota/g2?refresh=1", "GET /admin/quota/o1?refresh=1"]));
   });
+
+  it("shows a provider with no quota API, and a media provider named from /media, by the limits their answers carried", async () => {
+    routes["GET /admin/quota"] = () =>
+      json({
+        providers: ["codex", "groq", "openrouter", "elevenlabs", "openai"],
+        connections: [conn("e1", "elevenlabs", "voice key"), conn("a1", "openai", "work key")],
+        hidden: {},
+        others: [],
+      });
+    routes["GET /admin/providers"] = () => json([provider("openai", "OpenAI")]);
+    routes["GET /admin/media"] = () => json({ kinds: [], providers: [], media_providers: [{ id: "elevenlabs", name: "ElevenLabs", mark: "EL", color: "#6C47FF" }] });
+    routes["GET /admin/quota/e1"] = () => json(report({ source: "traffic" }));
+    routes["GET /admin/quota/a1"] = () =>
+      json(report({ source: "traffic", scope: "gpt-5-mini", windows: [{ name: "Requests", kind: "count", used: 375, total: 500, remaining_percent: 25, reset_at: null, period_seconds: null }] }));
+    render(<Quota />);
+    const el = (await screen.findByRole("heading", { name: /ElevenLabs/ })).closest("section")!;
+    expect(await within(el).findByText(t("quota.noTraffic"))).toBeTruthy();
+    const openai = screen.getByRole("heading", { name: /OpenAI/ }).closest("section")!;
+    await within(openai).findByText(new RegExp(t("quota.fromTraffic")));
+    expect(within(openai).getByRole("meter", { name: "Requests" })).toBeTruthy();
+    expect(screen.queryByText(/Not shown, because/)).toBeNull();
+  });
 });
