@@ -5,6 +5,7 @@ import {
   Card,
   CodeBlock,
   Dialog,
+  Drawer,
   Emblem,
   EmptyState,
   Field,
@@ -17,6 +18,7 @@ import {
   SortableList,
   Stack,
   StatusDot,
+  Switch,
   Tabs,
   moveItem,
 } from "@xdev-asia/ui";
@@ -229,6 +231,8 @@ function MediaKindPanel({ kind }: { kind: MediaKind }) {
   const unsupported = ready ? (media.data.unsupported ?? []) : [];
   const notify = useNotify();
   const [adding, setAdding] = useState<MediaApiProvider | null>(null);
+  /** The provider whose keys are open in the drawer. */
+  const [managing, setManaging] = useState<MediaApiProvider | null>(null);
   const [removing, setRemoving] = useState<MediaApiProvider | null>(null);
   const [busy, setBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -318,7 +322,7 @@ function MediaKindPanel({ kind }: { kind: MediaKind }) {
             {apiProviders.map((p) => (
               <ResourceCard
                 key={p.id}
-                onClick={() => setAdding(p)}
+                onClick={() => (keysOf(p).length > 0 ? setManaging(p) : setAdding(p))}
                 leading={<Emblem name={p.name} text={p.mark} color={p.color} src={providerLogo(p.id)} />}
                 title={p.name}
                 status={
@@ -371,6 +375,19 @@ function MediaKindPanel({ kind }: { kind: MediaKind }) {
           </Stack>
         </Dialog>
       )}
+      {managing && (
+        <MediaKeysDrawer
+          provider={managing}
+          keys={keysOf(managing)}
+          onClose={() => setManaging(null)}
+          onChanged={reload}
+          onAdd={() => {
+            // One overlay at a time: the drawer closes, the add dialog opens.
+            setAdding(managing);
+            setManaging(null);
+          }}
+        />
+      )}
       {adding && (
         <MediaKeyDialog
           provider={adding}
@@ -384,6 +401,146 @@ function MediaKindPanel({ kind }: { kind: MediaKind }) {
         />
       )}
     </Stack>
+  );
+}
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/**
+ * One media provider's keys, each tried in this order: turned on and off, moved, and deleted one by one
+ * (PATCH and DELETE /connections/:id, PUT /providers/:id/order), as on a chat provider's page.
+ */
+function MediaKeysDrawer({ provider, keys, onClose, onChanged, onAdd }: { provider: MediaApiProvider; keys: Connection[]; onClose: () => void; onChanged: () => void; onAdd: () => void }) {
+  const [lang] = useLang();
+  const notify = useNotify();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** The key whose delete waits for a second click. */
+  const [confirming, setConfirming] = useState<string | null>(null);
+  /** The order just chosen, shown until the gateway's answer replaces it. */
+  const [order, setOrder] = useState<string[] | null>(null);
+  useEffect(() => setOrder(null), [keys]);
+  const list = order ? [...keys].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)) : keys;
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 401)) setError(t("error.generic"));
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  }
+
+  const status = (k: Connection) => {
+    if (k.disabled) return <StatusDot tone="neutral" label={t("providers.status.off")} />;
+    if (k.cooldown_until > nowSeconds()) {
+      const time = new Date(k.cooldown_until * 1000).toLocaleTimeString(lang === "vi" ? "vi-VN" : "en-US", { hour: "2-digit", minute: "2-digit" });
+      return <StatusDot tone="warn" label={t("providers.status.cooling", { time })} />;
+    }
+    return <StatusDot tone="ok" label={t("providers.status.ok")} />;
+  };
+  const meta = (k: Connection) => {
+    const lines = [k.hint ? t("providers.keyEnds", { hint: k.hint }) : null, k.last_error ? t("providers.lastError", { error: k.last_error }) : null].filter((x): x is string => x !== null);
+    return lines.length ? (
+      <>
+        {lines.map((line) => (
+          <span key={line} className="account-meta-line">
+            {line}
+          </span>
+        ))}
+      </>
+    ) : undefined;
+  };
+
+  return (
+    <Drawer
+      title={t("media.keysTitle", { name: provider.name })}
+      description={t("media.keysHint")}
+      busy={busy}
+      onClose={onClose}
+      labels={{ close: t("common.close") }}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={busy}>
+            {t("common.close")}
+          </Button>
+          <Button variant="primary" icon="plus" onClick={onAdd} disabled={busy}>
+            {t("media.addKey")}
+          </Button>
+        </>
+      }
+    >
+      <Stack gap={3}>
+        {error && <Banner tone="danger" title={error} />}
+        {list.length === 0 ? (
+          <EmptyState icon="plug" title={t("media.noKey")} />
+        ) : (
+          <SortableList
+            items={list}
+            getKey={(k) => k.id}
+            getLabel={(k) => k.name}
+            label={t("media.keysTitle", { name: provider.name })}
+            labels={{ handle: (name) => t("providers.move", { name }) }}
+            disabled={busy}
+            onReorder={(from, to) => {
+              const ids = moveItem(list, from, to).map((k) => k.id);
+              setOrder(ids);
+              void run(() => api(`/providers/${encodeURIComponent(provider.id)}/order`, { method: "PUT", body: { ids } }).then(() => undefined));
+            }}
+            renderItem={(k, _i, handle) => (
+              <ListRow
+                className="account-row"
+                leading={handle}
+                title={k.name}
+                meta={meta(k)}
+                trailing={
+                  confirming === k.id ? (
+                    <>
+                      <Button size="sm" onClick={() => setConfirming(null)} disabled={busy}>
+                        {t("common.cancel")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(async () => {
+                            try {
+                              await api(`/connections/${encodeURIComponent(k.id)}`, { method: "DELETE" });
+                            } catch (e) {
+                              if (!(e instanceof ApiError && e.status === 404)) throw e;
+                            }
+                            setConfirming(null);
+                            notify(t("providers.deletedNotice", { name: k.name }));
+                          })
+                        }
+                      >
+                        {t("media.deleteKey", { name: k.name })}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      {status(k)}
+                      <Switch
+                        aria-label={t("providers.enabled", { name: k.name })}
+                        checked={!k.disabled}
+                        disabled={busy}
+                        onChange={() => void run(() => api(`/connections/${encodeURIComponent(k.id)}`, { method: "PATCH", body: { disabled: !k.disabled } }).then(() => undefined))}
+                      />
+                      <IconButton icon="trash" size="sm" label={t("media.deleteKey", { name: k.name })} disabled={busy} onClick={() => setConfirming(k.id)} />
+                    </>
+                  )
+                }
+              />
+            )}
+          />
+        )}
+      </Stack>
+    </Drawer>
   );
 }
 

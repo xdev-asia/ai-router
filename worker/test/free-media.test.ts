@@ -203,3 +203,20 @@ describe("video through a media provider", () => {
     expect(none.res.status).toBe(400);
   });
 });
+
+describe("media keys, one by one", () => {
+  it("orders a media provider's keys, and checks a new key's format on PATCH", async () => {
+    const add = async (k: string, name: string) => {
+      const r = await admin("POST", "/media/connections", { provider: "workers-ai", name, api_key: k });
+      expect(r.res.status, r.text).toBe(201);
+      return (JSON.parse(r.text) as { id: string }).id;
+    };
+    const a = await add(CF_KEY, "a");
+    const b = await add(`${CF_ACCOUNT}:cf-fake-token-0002-efgh`, "b");
+    const r = await admin("PUT", "/providers/workers-ai/order", { ids: [b, a] });
+    expect(r.res.status, r.text).toBe(200);
+    expect((JSON.parse(r.text) as { id: string }[]).map((x) => x.id)).toEqual([b, a]);
+    expect((await admin("PATCH", `/connections/${a}`, { api_key: "no-account-id" })).res.status).toBe(400);
+    expect((await admin("PATCH", `/connections/${a}`, { api_key: `${CF_ACCOUNT}:cf-fake-token-0003-ijkl` })).res.status).toBe(200);
+  });
+});
