@@ -7,6 +7,7 @@ import { voyageEmbeddings, jinaEmbeddings, type EmbeddingsAdapter } from "./embe
 import { bflImages, falImages, huggingfaceImages, minimaxImages, recraftImages, runwayImages, stabilityImages, workersAiImages, zhipuImages, type ImageAdapter } from "./images";
 import { cloudflareKeyParts } from "./common";
 import { awsKeyParts, cartesiaSpeech, elevenlabsSpeech, fishSpeech, fptSpeech, geminiSpeech, inworldSpeech, minimaxSpeech, playhtSpeech, pollySpeech, workersAiSpeech, type SpeechAdapter } from "./speech";
+import { nvidiaImages, nvidiaSpeech, nvidiaTranscription, nvidiaVideo } from "./nvidia";
 import { zhipuVideo, type VideoAdapter } from "./video";
 import { assemblyaiTranscription, deepgramTranscription, elevenlabsTranscription, huggingfaceTranscription, type TranscriptionAdapter } from "./transcription";
 
@@ -269,6 +270,22 @@ export const MEDIA_PROVIDERS: readonly MediaProvider[] = [
     keyFormat: "plain",
     free: "100,000 characters a month (Vietnamese voices)",
     kinds: { speech: { models: ["v5"], run: fptSpeech } },
+  },
+  {
+    // The chat provider's accounts serve these too; embeddings and chat go through it as they are.
+    id: "nvidia",
+    name: "NVIDIA NIM",
+    color: "#76B900",
+    mark: "NV",
+    keyUrl: "https://build.nvidia.com/settings/api-keys",
+    keyFormat: "plain",
+    free: "free trial with rate limits (up to 40 requests a minute), for prototyping and testing only, not production",
+    kinds: {
+      images: { models: ["black-forest-labs/flux.1-schnell", "black-forest-labs/flux.1-dev", "black-forest-labs/flux.2-klein-4b", "stabilityai/stable-diffusion-3-medium", "stabilityai/sdxl"], run: nvidiaImages },
+      video: { models: ["nvidia/cosmos3-nano"], run: nvidiaVideo },
+      speech: { models: ["magpie-tts-multilingual"], run: nvidiaSpeech },
+      transcription: { models: ["parakeet-ctc-1.1b-asr", "parakeet-tdt-0.6b"], run: nvidiaTranscription },
+    },
   },
   {
     id: "voyage-ai",

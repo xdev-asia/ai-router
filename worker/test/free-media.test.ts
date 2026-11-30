@@ -220,3 +220,85 @@ describe("media keys, one by one", () => {
     expect((await admin("PATCH", `/connections/${a}`, { api_key: `${CF_ACCOUNT}:cf-fake-token-0003-ijkl` })).res.status).toBe(200);
   });
 });
+
+describe("NVIDIA NIM media", () => {
+  const NV = "nvapi-fake-key-0001-abcd";
+  const upload = (fields: Record<string, string>): RequestInit => {
+    const form = new FormData();
+    for (const [k, v] of Object.entries(fields)) form.set(k, v);
+    form.set("file", new File([new Uint8Array([1, 2, 3])], "a.wav", { type: "audio/wav" }));
+    return { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form };
+  };
+
+  it("FLUX: the size snapped to steps of 64, a 202 waited out at /v1/status/<id>, the JPEG as b64_json", async () => {
+    await addKey("nvidia", NV);
+    const up = fakeUpstream((req) => {
+      const u = new URL(req.url);
+      if (req.method === "POST") return new Response(null, { status: 202, headers: { "nvcf-reqid": "11111111-2222-3333-4444-555555555555" } });
+      if (u.pathname === "/v1/status/11111111-2222-3333-4444-555555555555") return json({ artifacts: [{ base64: btoa("JPG"), finishReason: "SUCCESS", seed: 1 }] });
+      return json({}, 404);
+    });
+    const { res, text } = await call(up, "/v1/images/generations", post(token, { model: "nvidia/black-forest-labs/flux.1-schnell", prompt: "rice fields", size: "1024x1536" }));
+    expect(res.status, text).toBe(200);
+    expect(JSON.parse(text)).toMatchObject({ data: [{ b64_json: btoa("JPG") }] });
+    expect(up.calls[0]!.url).toBe("https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell");
+    expect(up.calls[0]!.headers.get("authorization")).toBe(`Bearer ${NV}`);
+    expect(sent(up)).toEqual({ prompt: "rice fields", samples: 1, steps: 4, seed: 0, width: 1024, height: 1344 });
+    expect(up.calls[1]!.url).toBe("https://ai.api.nvidia.com/v1/status/11111111-2222-3333-4444-555555555555");
+  });
+
+  it("SD3 Medium: an aspect ratio, and its {image} answer", async () => {
+    await addKey("nvidia", NV);
+    const up = fakeUpstream(() => json({ image: btoa("J"), finish_reason: "SUCCESS", seed: 2 }));
+    const { text } = await call(up, "/v1/images/generations", post(token, { model: "nvidia/stabilityai/stable-diffusion-3-medium", prompt: "x", size: "1024x1792" }));
+    expect(JSON.parse(text)).toMatchObject({ data: [{ b64_json: btoa("J") }] });
+    expect(sent(up)).toEqual({ prompt: "x", aspect_ratio: "9:16", output_format: "jpeg" });
+  });
+
+  it("Magpie TTS: multipart to its NVCF function, the language from the voice, Vietnamese by default; WAV back", async () => {
+    await addKey("nvidia", NV);
+    const up = fakeUpstream(() => new Response("RIFF", { headers: { "content-type": "audio/wav" } }));
+    const a = await call(up, "/v1/audio/speech", post(token, { model: "nvidia/magpie-tts-multilingual", input: "Xin chào", voice: "Magpie-Multilingual.VI-VN.Linh" }));
+    expect(a.res.status, a.text).toBe(200);
+    expect(a.res.headers.get("content-type")).toBe("audio/wav");
+    expect(up.calls[0]!.url).toBe("https://877104f7-e885-42b9-8de8-f6e4c6303969.invocation.api.nvcf.nvidia.com/v1/audio/synthesize");
+    const form = await up.calls[0]!.formData();
+    expect(form.get("language")).toBe("vi-VN");
+    expect(form.get("voice")).toBe("Magpie-Multilingual.VI-VN.Linh");
+    expect(form.get("encoding")).toBe("LINEAR_PCM");
+    await call(up, "/v1/audio/speech", post(token, { model: "nvidia/magpie-tts-multilingual", input: "Hi", voice: "alloy" }));
+    const second = await up.calls[1]!.formData();
+    expect(second.get("language")).toBe("vi-VN");
+    expect(second.get("voice")).toBeNull();
+    expect((await call(up, "/v1/audio/speech", post(token, { model: "nvidia/fastpitch", input: "Hi" }))).res.status).toBe(400);
+  });
+
+  it("Parakeet: the file to its NVCF function, {text} back", async () => {
+    await addKey("nvidia", NV);
+    const up = fakeUpstream(() => json({ text: "hello there", usage: { type: "duration", seconds: 1 } }));
+    const { res, text } = await call(up, "/v1/audio/transcriptions", upload({ model: "nvidia/parakeet-ctc-1.1b-asr", language: "en" }));
+    expect(res.status, text).toBe(200);
+    expect(JSON.parse(text)).toEqual({ text: "hello there" });
+    expect(up.calls[0]!.url).toBe("https://1598d209-5e27-4d3c-8079-4751568b1081.invocation.api.nvcf.nvidia.com/v1/audio/transcriptions");
+    expect((await up.calls[0]!.formData()).get("language")).toBe("en-US");
+  });
+
+  it("Cosmos: text to video waited for, the MP4 in the create answer", async () => {
+    await addKey("nvidia", NV);
+    const up = fakeUpstream(() => json({ b64_video: btoa("MP4") }));
+    const { res, text } = await call(up, "/v1/videos", post(token, { model: "nvidia/nvidia/cosmos3-nano", prompt: "a boat", size: "720x1280", seconds: "4" }));
+    expect(res.status, text).toBe(200);
+    expect(JSON.parse(text)).toMatchObject({ object: "video", status: "completed", data: [{ b64_json: btoa("MP4") }] });
+    expect(up.calls[0]!.url).toBe("https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano");
+    expect(sent(up)).toEqual({ model_mode: "text2video", prompt: "a boat", resolution: "720_9_16", num_frames: 97 });
+  });
+
+  it("embeddings and chat still go to NVIDIA's OpenAI-compatible API as they are", async () => {
+    await addKey("nvidia", NV);
+    const up = fakeUpstream(() => json({ object: "list", data: [{ embedding: [0.1] }], usage: { prompt_tokens: 1, total_tokens: 1 } }));
+    const r = await call(up, "/v1/embeddings", post(token, { model: "nvidia/nvidia/nemotron-3.5-embed-1b", input: "x", input_type: "query" }));
+    expect(r.res.status, r.text).toBe(200);
+    expect(up.calls[0]!.url).toBe("https://integrate.api.nvidia.com/v1/embeddings");
+    expect(sent(up)).toEqual({ model: "nvidia/nemotron-3.5-embed-1b", input: "x", input_type: "query" });
+  });
+});
