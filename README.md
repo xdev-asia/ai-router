@@ -112,6 +112,41 @@ Metered, capped and refused exactly like `/anthropic`, whatever the provider.
 | `combo/<name>` | the combo's targets in order (below) |
 | `<custom id>/<model>` | a custom provider the owner added (`/admin/custom-providers`): an OpenAI-compatible base URL (with its version path, e.g. `https://host/v1`) or an Anthropic-compatible host. Reached through the chat paths, and through `/v1/messages` (translated when the provider is OpenAI-compatible) |
 
+## Free media providers
+
+Media-only providers (`worker/media-providers/registry.ts`) take `<id or alias>/<model>` on the media paths, with
+keys added on the console's Media page. These have a free tier, as the providers' own pages said on 2026-11-30. None
+has been called against the live service from here: the adapters are tested against a fake upstream only.
+
+| Provider (`id`, alias) | Kinds and models | Free use | Key |
+|---|---|---|---|
+| Zhipu BigModel (`zhipu`, `bigmodel`) | images `cogview-3-flash`; video `cogvideox-flash` (also the paid `cogview-4`, `glm-image`, `cogvideox-2`, `cogvideox-3`) | the two `-flash` models are free on open.bigmodel.cn. Whether an account from outside China can use them is not confirmed | API key from open.bigmodel.cn |
+| Cloudflare Workers AI (`workers-ai`, `cf`) | images `black-forest-labs/flux-1-schnell`, `leonardo/lucid-origin`, `leonardo/phoenix-1.0`; speech `deepgram/aura-2-en`, `aura-2-es`, `aura-1` (English and Spanish voices only) | 10,000 neurons a day, reset at 00:00 UTC: about 120 FLUX schnell images, or about 7,000 characters of Aura | `ACCOUNT_ID:API_TOKEN`, a token with Workers AI |
+| Google Gemini (`gemini`) | speech `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`: WAV (24 kHz), Vietnamese among the languages; `voice` is one of the 30 Gemini voices (Kore when none or an OpenAI name), `instructions` the speaking style | free of charge on the free tier, within its rate limits | the Gemini key (the chat provider's accounts serve it too) |
+| NVIDIA NIM (`nvidia`, the chat provider's accounts) | images `black-forest-labs/flux.1-schnell`, `flux.1-dev`, `flux.2-klein-4b`, `stabilityai/stable-diffusion-3-medium`, `stabilityai/sdxl` (JPEG, one a request); video `nvidia/cosmos3-nano` (waited for, the MP4 answered with the job); speech `magpie-tts-multilingual` (WAV, Vietnamese among its languages, `voice` such as `Magpie-Multilingual.VI-VN.<speaker>`, at most 2,000 characters); transcription `parakeet-ctc-1.1b-asr`, `parakeet-tdt-0.6b` | a free trial with rate limits, no credits: "up to 40 rpm", "10,000 requests per day", limits vary by model. **For prototyping and testing only**: NVIDIA's NIM FAQ and trial terms rule out serving real users without an NVIDIA AI Enterprise licence, and forbid getting around its limits | the `nvapi-` key |
+| FPT.AI (`fpt-ai`, `fpt`) | speech `v5`: Vietnamese voices `banmai` (default), `lannhi`, `leminh`, `myan`, `thuminh`, `giahuy`, `linhsan`; 3 to 5,000 characters | 100,000 characters a month | API key from console.fpt.ai |
+
+`gemini/` on the other media paths still goes to Gemini's OpenAI-compatible API, as before.
+
+**Video through a media provider.** `POST /v1/videos` with `zhipu/cogvideox-flash` starts a job and answers an OpenAI
+video object (`status: queued`); `GET /v1/videos/<id>` answers `in_progress`, `completed` or `failed`, and
+`GET /v1/videos/<id>/content` the MP4 (409 until it is done), fetched from Zhipu's link without the key. `size` goes to
+the nearest size Zhipu takes (`720x1280` becomes `1080x1920`); `seconds` is not passed on; `input_reference` (an image
+URL or base64) makes it image to video. Clip Studio can use it as its video model.
+
+**FPT.AI** answers a link where the MP3 appears 5 s to 2 min later: the gateway asks for it every 1.5 s, at most 40
+times, so a long text can time out (504).
+
+Free elsewhere, already reachable without an adapter: `groq/canopylabs/orpheus-v1-english` on `/v1/audio/speech`
+(Groq's free plan limits). Checked and not added: Pollinations' image, audio and video API now needs a key and its
+video models are paid; Hugging Face no longer gives free accounts inference credits (`hf/` image models need PRO or
+credits); Together's FLUX schnell Free and Gemini's image models are not free any more; AI Horde (free, but a queue
+of minutes) is left for later. NVIDIA's embeddings (`nvidia/nvidia/nemotron-3.5-embed-1b` and others, with
+`input_type: query | passage`) and chat already go through the chat provider `nvidia`; its gRPC-only models (Riva
+speech, the Vietnamese Parakeet, Whisper, FastPitch) cannot be reached from a Worker. NVIDIA calls go through NVCF:
+a 202 is waited out at `/v1/status/<id>`. Which models a free key may call is not confirmed for those without
+NVIDIA's "Free Endpoint" label (FLUX, Magpie, Parakeet).
+
 ## Subscription logins
 
 **Codex**, a ChatGPT account used the way the Codex CLI uses it (the CLI's instructions text is vendored in

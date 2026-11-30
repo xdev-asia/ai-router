@@ -30,6 +30,7 @@ import { ApiError, api, useLoad, type Connection, type Provider, type ProviderSe
 import { t, useLang, type StringKey } from "../i18n";
 import { useNotify } from "../notify";
 import { providerLogo } from "../provider-logos";
+import type { MediaApiProvider } from "./Media";
 import { ProviderModelsCard } from "./ProviderModels";
 import { usePageHead } from "../shell";
 import { ui } from "../ui-labels";
@@ -176,6 +177,8 @@ export function Providers() {
   const onClearQuery = () => setQuery("");
   const [providers, reloadProviders] = useLoad<Provider[]>("/providers");
   const [connections, reloadConnections] = useLoad<Connection[]>("/connections");
+  // The media-only providers, shown here too; their keys are managed on the Media page. Not loaded: no section.
+  const [media] = useLoad<{ media_providers?: MediaApiProvider[] }>("/media");
   const [filter, setFilter] = useState<Filter>("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -232,6 +235,15 @@ export function Providers() {
         .filter(({ provider, accounts }) => matches(filter, accounts) && (needle === "" || provider.name.toLowerCase().includes(needle) || provider.id.includes(needle)))
     : [];
 
+  // A provider that is also a chat provider (gemini, minimax, nvidia) is already listed above.
+  const mediaShown =
+    ready && media.status === "ready"
+      ? (media.data.media_providers ?? [])
+          .filter((p) => !providers.data.some((c) => c.id === p.id))
+          .map((p) => ({ provider: p, accounts: connections.data.filter((c) => c.provider === p.id) }))
+          .filter(({ provider, accounts }) => matches(filter, accounts) && (needle === "" || provider.name.toLowerCase().includes(needle) || provider.id.includes(needle)))
+      : [];
+
   return (
     <Stack gap={4}>
       <div className="page-toolbar">
@@ -258,7 +270,7 @@ export function Providers() {
       {(providers.status === "error" || connections.status === "error") && (
         <Banner tone="danger" title={t("error.load")} action={<Button onClick={reload}>{t("common.retry")}</Button>} />
       )}
-      {ready && shown.length === 0 && (
+      {ready && shown.length === 0 && mediaShown.length === 0 && (
         <EmptyState
           icon="search"
           title={needle ? t("ux.providers.noMatchQuery", { query: query.trim() }) : t("providers.noMatch")}
@@ -343,6 +355,41 @@ export function Providers() {
           </section>
         );
       })}
+      {mediaShown.length > 0 && (
+        <section className="providers-section" aria-labelledby="providers-media">
+          <div className="providers-section-head">
+            <h2 className="providers-section-title" id="providers-media">
+              {t("providers.section.media")}
+            </h2>
+            <span className="providers-section-count">{mediaShown.length}</span>
+          </div>
+          <p className="providers-section-sub">{t("providers.section.mediaHint")}</p>
+          <Grid minItemWidth="15rem" gap={3}>
+            {mediaShown.map(({ provider, accounts }) => {
+              const on = accounts.filter((a) => !a.disabled).length;
+              return (
+                <ResourceCard
+                  key={provider.id}
+                  href={`#/media/${provider.kinds[0] ?? "images"}`}
+                  leading={<Emblem name={provider.name} text={provider.mark} color={provider.color} src={providerLogo(provider.id)} />}
+                  title={provider.name}
+                  status={
+                    on > 0 ? (
+                      <StatusDot tone="ok" label={t("media.connected", { n: String(on) })} />
+                    ) : provider.env_key ? (
+                      <StatusDot tone="ok" label={t("media.envKey")} />
+                    ) : (
+                      <StatusDot tone="neutral" label={accounts.length > 0 ? t("media.allOff") : t("media.noKey")} />
+                    )
+                  }
+                  dimmed={!provider.configured}
+                  trailing={<span className="muted">{provider.kinds.map((k) => t(`media.tab.${k}` as StringKey)).join(", ")}</span>}
+                />
+              );
+            })}
+          </Grid>
+        </section>
+      )}
       {adding && (
         <CustomProviderDialog
           provider={null}

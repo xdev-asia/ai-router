@@ -4,7 +4,7 @@
  * image fetched (without the key) for `b64_json`; one that answers bytes gives `b64_json` whatever was asked.
  * The providers that run a job (BFL, fal, Runway) make one image per request.
  */
-import { MediaError, assertHost, badRequest, bytesToB64, imageAsB64, jsonResponse, nearestRatio, poll, safePath, send, sendJson, sizeOf, upstreamError, type Call, type Result } from "./common";
+import { MediaError, assertHost, badRequest, bytesToB64, imageAsB64, jsonResponse, nearestRatio, poll, safePath, send, sendJson, sizeOf, upstreamError, workersAiRequest, type Call, type Result } from "./common";
 import { minimaxError } from "./speech";
 
 export type ImageAdapter = (data: Record<string, unknown>, call: Call) => Promise<Result>;
@@ -206,3 +206,36 @@ export const minimaxImages =
     const b64s = Array.isArray(j.data?.image_base64) ? j.data.image_base64.filter((u): u is string => typeof u === "string") : [];
     return answer(call, input, [...urls.map((url) => ({ url })), ...b64s.map((b64) => ({ b64 }))], "MiniMax");
   };
+
+/** Zhipu BigModel speaks OpenAI's images API but takes one image a request and answers URLs (kept 30 days). */
+export const zhipuImages: ImageAdapter = async (data, call) => {
+  const input = inputOf(data);
+  one(input, "Zhipu");
+  const body: Record<string, unknown> = { model: call.model, prompt: input.prompt };
+  const s = sizeOf(input.size);
+  // Zhipu takes 512 to 2048 pixels a side, in steps of 16.
+  if (s) body.size = [s.width, s.height].map((v) => Math.min(2048, Math.max(512, Math.round(v / 16) * 16))).join("x");
+  const j = await sendJson<{ data?: unknown }>(call, jsonReq("https://open.bigmodel.cn/api/paas/v4/images/generations", { authorization: `Bearer ${call.key}` }, body), "Zhipu");
+  const urls = Array.isArray(j.data) ? j.data.flatMap((d: unknown) => (d && typeof d === "object" && typeof (d as { url?: unknown }).url === "string" ? [{ url: (d as { url: string }).url }] : [])) : [];
+  return answer(call, input, urls, "Zhipu");
+};
+
+/**
+ * Workers AI text to image: FLUX schnell and Lucid Origin answer `{result: {image: base64}}`, Phoenix the JPEG
+ * itself; both are taken. FLUX schnell has no size: it draws 1024x1024.
+ */
+export const workersAiImages: ImageAdapter = async (data, call) => {
+  const input = inputOf(data);
+  one(input, "Cloudflare Workers AI");
+  const body: Record<string, unknown> = { prompt: input.prompt };
+  const s = sizeOf(input.size);
+  if (s && !call.model.includes("flux-1-schnell")) Object.assign(body, { width: Math.min(2048, s.width), height: Math.min(2048, s.height) });
+  if (call.model.includes("flux-1-schnell")) body.steps = 4;
+  const res = await send(call, workersAiRequest(call, body), "Cloudflare Workers AI");
+  if (!res.ok) throw await upstreamError(res, call.key, "Cloudflare Workers AI");
+  if ((res.headers.get("content-type") ?? "").startsWith("image/")) return answer(call, input, [{ b64: bytesToB64(new Uint8Array(await res.arrayBuffer())) }], "Cloudflare Workers AI");
+  const j = (await res.json().catch(() => null)) as { result?: { image?: unknown }; image?: unknown } | null;
+  const image = j?.result?.image ?? j?.image;
+  if (typeof image !== "string" || !image) throw new MediaError(502, "Cloudflare Workers AI answered no image");
+  return answer(call, input, [{ b64: image }], "Cloudflare Workers AI");
+};

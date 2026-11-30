@@ -163,4 +163,47 @@ describe("media providers with their own API", () => {
     await waitFor(() => expect(within(section).getAllByText(t("media.noKey"))).toHaveLength(2));
     expect(screen.queryByRole("button", { name: t("media.removeKeysName", { name: "ElevenLabs" }) })).toBeNull();
   });
+
+  it("manages a provider's keys one by one: lists them, turns one off, deletes one after a second click, opens the add dialog", async () => {
+    const row = (id: string, hint: string, extra: Record<string, unknown> = {}) => ({ id, provider: "elevenlabs", auth_type: "api_key", name: `Key ${hint}`, hint, disabled: false, cooldown_until: 0, last_error: null, ...extra });
+    let conns = [row("m1", "0001"), row("m2", "0002", { last_error: "429 slow down" })];
+    routes["GET /admin/connections"] = () => json(conns);
+    routes["PATCH /admin/connections/m1"] = (body) => {
+      conns = conns.map((c) => (c.id === "m1" ? { ...c, ...(body as object) } : c));
+      return json(conns[0]);
+    };
+    routes["DELETE /admin/connections/m2"] = () => {
+      conns = conns.filter((c) => c.id !== "m2");
+      return new Response(null, { status: 204 });
+    };
+    const notify = vi.fn();
+    render(
+      <NotifyContext.Provider value={notify}>
+        <Media tab="speech" />
+      </NotifyContext.Provider>,
+    );
+    // A provider with keys opens its keys, not the add dialog.
+    fireEvent.click(await screen.findByText("ElevenLabs"));
+    const drawer = await screen.findByRole("dialog", { name: t("media.keysTitle", { name: "ElevenLabs" }) });
+    expect(within(drawer).getByText("Key 0001")).toBeTruthy();
+    expect(within(drawer).getByText(t("providers.lastError", { error: "429 slow down" }))).toBeTruthy();
+
+    fireEvent.click(within(drawer).getByRole("switch", { name: t("providers.enabled", { name: "Key 0001" }) }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    expect(calls.find((c) => c.method === "PATCH")).toMatchObject({ url: "/admin/connections/m1", body: { disabled: true } });
+
+    // The first click on delete only asks; the second deletes that key alone.
+    fireEvent.click(within(drawer).getByRole("button", { name: t("media.deleteKey", { name: "Key 0002" }) }));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    const confirm = within(drawer).getAllByRole("button", { name: t("media.deleteKey", { name: "Key 0002" }) });
+    fireEvent.click(confirm[confirm.length - 1]!);
+    await waitFor(() => expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual(["/admin/connections/m2"]));
+    expect(notify).toHaveBeenCalledWith(t("providers.deletedNotice", { name: "Key 0002" }));
+    await waitFor(() => expect(within(drawer).queryByText("Key 0002")).toBeNull());
+
+    // Add a key: the drawer gives way to the add dialog.
+    fireEvent.click(within(drawer).getByRole("button", { name: t("media.addKey") }));
+    expect(await screen.findByRole("dialog", { name: t("media.addKeyTitle", { name: "ElevenLabs" }) })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: t("media.keysTitle", { name: "ElevenLabs" }) })).toBeNull();
+  });
 });

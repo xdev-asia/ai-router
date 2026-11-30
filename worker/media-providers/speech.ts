@@ -3,7 +3,7 @@
  * provider's own API; the answer is the audio bytes. Providers whose voices are their own ids need `voice` set to
  * one of them: an OpenAI voice name ("alloy") counts as none.
  */
-import { MediaError, audioResponse, b64ToBytes, badRequest, hexToBytes, send, sendJson, upstreamError, voiceOf, type Call, type Result } from "./common";
+import { MediaError, audioResponse, b64ToBytes, badRequest, hexToBytes, pollTiming, scrub, send, sendJson, upstreamError, voiceOf, workersAiRequest, type Call, type Result } from "./common";
 import { signV4 } from "./sigv4";
 
 export type SpeechAdapter = (data: Record<string, unknown>, call: Call) => Promise<Result>;
@@ -135,3 +135,84 @@ export const minimaxSpeech =
     }
     return { res: audioResponse(bytes, MP3) };
   };
+
+/**
+ * Gemini TTS through the Interactions API (the TTS models' documented call): the WAV (24 kHz, mono, 16-bit) comes
+ * base64 in the last `model_output` step's `audio` content. `instructions` becomes the speaking style. Vietnamese
+ * is among the languages the gemini-3.8 TTS models list.
+ */
+export const geminiSpeech: SpeechAdapter = async (data, call) => {
+  const text = textOf(data);
+  const content: Record<string, unknown> = { type: "text", text };
+  if (typeof data.instructions === "string" && data.instructions.trim()) content.annotations = [{ type: "speech_metadata", style: data.instructions.trim().slice(0, 1000) }];
+  const body = {
+    model: call.model,
+    input: [{ type: "user_input", content: [content] }],
+    response_format: { type: "audio" },
+    generation_config: { speech_config: [{ voice: voiceOf(data.voice) ?? "Kore" }] },
+  };
+  const j = await sendJson<{ steps?: { type?: unknown; content?: { type?: unknown; data?: unknown }[] }[] }>(
+    call,
+    jsonReq("https://generativelanguage.googleapis.com/v1beta/interactions", { "x-goog-api-key": call.key }, body),
+    "Gemini",
+  );
+  const audios = (j.steps ?? []).filter((s) => s?.type === "model_output").flatMap((s) => (Array.isArray(s.content) ? s.content : [])).filter((c) => c?.type === "audio" && typeof c.data === "string");
+  const b64 = audios.at(-1)?.data;
+  if (typeof b64 !== "string" || !b64) throw new MediaError(502, "Gemini answered no audio");
+  return { res: audioResponse(b64ToBytes(b64), "audio/wav") };
+};
+
+/** Workers AI text to speech (Deepgram Aura): `voice` is the speaker (angus, luna, ...); MP3 bytes back. */
+export const workersAiSpeech: SpeechAdapter = (data, call) => {
+  const text = textOf(data);
+  const body: Record<string, unknown> = { text, encoding: "mp3" };
+  const speaker = voiceOf(data.voice);
+  if (speaker) body.speaker = speaker.toLowerCase();
+  return audio(call, workersAiRequest(call, body), "Cloudflare Workers AI");
+};
+
+const FPT_VOICES = new Set(["banmai", "lannhi", "leminh", "myan", "thuminh", "giahuy", "linhsan"]);
+
+/**
+ * FPT.AI text to speech (Vietnamese): the call answers a link where the MP3 appears 5 s to 2 min later. The link is
+ * asked for (without the key) until it holds audio. FPT's speed is -3 to 3; OpenAI's 0.5 to 2 maps onto it.
+ */
+export const fptSpeech: SpeechAdapter = async (data, call) => {
+  const text = textOf(data);
+  if (text.trim().length < 3) throw badRequest("input: at least 3 characters for FPT.AI");
+  if (text.length > 5000) throw badRequest("input: at most 5000 characters for FPT.AI");
+  const v = voiceOf(data.voice)?.toLowerCase();
+  if (v && !FPT_VOICES.has(v)) throw badRequest(`voice: one of ${[...FPT_VOICES].join(", ")}`);
+  const speed = speedOf(data);
+  const headers: Record<string, string> = { api_key: call.key, voice: v ?? "banmai", format: "mp3", "content-type": "text/plain; charset=utf-8", "cache-control": "no-cache" };
+  if (speed !== null) headers.speed = String(Math.max(-3, Math.min(3, Math.round(speed >= 1 ? (speed - 1) * 3 : (speed - 1) * 6))));
+  const j = await sendJson<{ async?: unknown; error?: unknown; message?: unknown }>(call, new Request(`https://api.fpt.ai/hmi/tts/${safeModel(call.model)}`, { method: "POST", headers, body: text }), "FPT.AI");
+  if (j.error !== 0 || typeof j.async !== "string") {
+    const msg = typeof j.message === "string" && j.message ? j.message : "FPT.AI refused the request";
+    throw new MediaError(/key|auth/i.test(msg) ? 401 : 502, scrub(msg, call.key).slice(0, 300));
+  }
+  let url: URL;
+  try {
+    url = new URL(j.async);
+  } catch {
+    throw new MediaError(502, "FPT.AI answered a link that is not valid", { final: true });
+  }
+  if (url.protocol !== "https:") throw new MediaError(502, "FPT.AI answered a link that is not https", { final: true });
+  // The file is not there yet at first: anything but audio means "ask again".
+  const deadline = Date.now() + pollTiming.timeoutMs;
+  for (let i = 0; i < pollTiming.maxPolls && Date.now() < deadline; i++) {
+    await sleep(pollTiming.intervalMs);
+    const res = await send(call, new Request(url.toString()), "FPT.AI").catch(() => null);
+    if (res?.ok && /^audio\/|octet-stream/.test(res.headers.get("content-type") ?? "")) return { res: audioResponse(res.body, MP3) };
+    await res?.body?.cancel();
+  }
+  throw new MediaError(504, "FPT.AI did not finish the audio in time", { final: true });
+};
+
+/** FPT's API version in the path: v5 (the voices above) unless the model names another. */
+const safeModel = (m: string) => {
+  if (!/^v\d{1,2}$/.test(m)) throw badRequest("model: fpt-ai/v5");
+  return m;
+};
+
+const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());

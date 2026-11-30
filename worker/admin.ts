@@ -20,6 +20,7 @@ import { requestDetailRoutes } from "./request-details";
 import { backupRoutes } from "./backup";
 import { logRoutes } from "./logs";
 import { mediaAdminRoutes } from "./media";
+import { keyFormatError, mediaProvider } from "./media-providers/registry";
 import { telegramAdminRoutes } from "./telegram";
 import { providerHeaderRoutes } from "./provider-headers";
 import { poolExists, proxyPoolRoutes } from "./proxy-pools";
@@ -438,7 +439,8 @@ export function adminRoutes(upstream: Upstream, idp: Idp, opts: { trusted?: bool
   /** Sets the order accounts are tried in: `ids` is every connection of the provider, first to last. */
   a.put("/providers/:id/order", async (c) => {
     const provider = c.req.param("id");
-    if (!isProvider(provider)) return c.json({ error: "not_found" }, 404);
+    // A media-only provider's keys (the console's Media page) are ordered the same way.
+    if (!isProvider(provider) && !mediaProvider(provider)) return c.json({ error: "not_found" }, 404);
     const b = await readJson(c.req.raw);
     const ids = b?.ids;
     const current = (await listConnections(c.env.DB)).filter((x) => x.provider === provider);
@@ -523,6 +525,8 @@ export function adminRoutes(upstream: Upstream, idp: Idp, opts: { trusted?: bool
     if ("api_key" in b || "settings" in b) {
       if (cur.auth_type !== "api_key") return c.json({ error: "invalid_input", field: "api_key" in b ? "api_key" : "settings" }, 400);
       if ("api_key" in b && (!isApiKey(b.api_key) || !keyShapeOk(cur.provider, b.api_key.trim()))) return c.json({ error: "invalid_input", field: "api_key" }, 400);
+      const media = "api_key" in b ? mediaProvider(cur.provider) : null;
+      if (media && keyFormatError(media, (b.api_key as string).trim())) return c.json({ error: "invalid_input", field: "api_key" }, 400);
       // The key and the settings are sealed together: a new key keeps the settings, new settings keep the key.
       const stored = await storedSecret(c.env, id);
       if (!stored) return c.json(NO_BOX, 500);
