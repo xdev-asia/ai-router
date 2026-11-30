@@ -1,0 +1,62 @@
+# mlx_lm.lora config for a 1B to 3B model on the M1 Mac mini (16 GB). ft.sh passes it with --config.
+# ft.sh gives model, data, adapter_path and train on the command line; a flag there wins over this file
+# (mlx-lm LORA.md), so they are left out here. Written for mlx-lm 0.32.2; the keys are those of its
+# examples/lora_config.yaml and CONFIG_DEFAULTS in mlx_lm/lora.py.
+#
+# Memory: start from a 4-bit base (mlx-community/*-4bit): training on it is QLoRA. The levers, in the order LORA.md
+# gives them: a quantized base, a smaller batch_size (with grad_accumulation_steps to keep the effective batch),
+# fewer num_layers, shorter rows (max_seq_length), grad_checkpoint.
+# For a 7B or 8B 4-bit base (tight on 16 GB): num_layers 4, max_seq_length 1024, and stop everything else first.
+
+# lora (default), dora, or full. full is not for 16 GB beyond about 1B.
+fine_tune_type: lora
+
+# adam (mlx-lm's default), adamw, muon, sgd, adafactor.
+optimizer: adamw
+
+seed: 0
+
+# Transformer blocks to adapt, counted from the last. mlx-lm's default is 16; -1 means all.
+num_layers: 8
+
+# Rows per step. mlx-lm's default is 4; 1 keeps the peak low.
+batch_size: 1
+# Steps added up before each update: an effective batch of 4.
+grad_accumulation_steps: 4
+
+# Batches, not rows or epochs: one epoch is rows / batch_size. 600 at batch 1 is 600 rows, and 150 updates with
+# grad_accumulation_steps 4. steps_per_eval and save_every below count the same batches.
+iters: 600
+
+# mlx-lm's default. With LoRA on little data, 1e-4 learns faster and overfits sooner: watch the val loss.
+learning_rate: 1e-5
+# Warm up then decay, uncomment to use (arguments: initial lr, decay steps, final lr).
+#lr_schedule:
+#  name: cosine_decay
+#  warmup: 30
+#  warmup_init: 1e-7
+#  arguments: [1e-5, 600, 1e-7]
+
+# Loss on the answer only: the last message of a chat row, or the completion of a prompt/completion row.
+# mlx-lm refuses it for {"text": ...} rows; ft.sh check says so before training.
+mask_prompt: true
+
+# Longer rows are cut to this many tokens. Memory grows with it; 1024 for a 7B or 8B base.
+max_seq_length: 2048
+
+# Recompute activations in the backward pass instead of keeping them: less memory, slower steps.
+grad_checkpoint: true
+
+# Reporting, validation and checkpoints (adapters/<step>_adapters.safetensors), in steps.
+steps_per_report: 10
+steps_per_eval: 100
+val_batches: 25
+save_every: 100
+
+# Set only here, never by a flag. rank, scale and dropout are all required: mlx-lm calls it scale, not alpha.
+# Without keys, every linear layer of the last num_layers blocks gets an adapter (attention and MLP).
+lora_parameters:
+  rank: 8
+  scale: 20.0
+  dropout: 0.0
+  # keys: ["self_attn.q_proj", "self_attn.v_proj"]   # attention only: a smaller adapter, a little less memory

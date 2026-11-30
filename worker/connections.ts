@@ -148,14 +148,18 @@ export async function candidatesFor(env: Env, provider: ProviderId, systemId: st
   const r = await env.DB.prepare(
     `SELECT c.id, c.secret, c.auth_type, c.account, c.proxy_pool, c.expires_at, c.cooldown_until, c.backoff_level, c.rr_at,
             (SELECT strategy FROM provider_setting WHERE provider = ?1) AS strategy,
-            l.requests_limit, l.requests_remaining, l.requests_reset_at, l.tokens_limit, l.tokens_remaining, l.tokens_reset_at, l.seen_at
+            l.requests_limit, l.requests_remaining, l.requests_reset_at, l.tokens_limit, l.tokens_remaining, l.tokens_reset_at, l.seen_at,
+            (SELECT COALESCE(f.connection, '') FROM ft_model f WHERE f.provider = ?1 AND f.model = ?3 AND f.pinned = 1) AS pin
      FROM connection c LEFT JOIN connection_limit l ON l.connection = c.id AND l.model = ?2
      WHERE c.provider = ?1 AND c.disabled = 0 ORDER BY c.priority, c.created_at`,
   )
-    .bind(provider, model === undefined ? "" : limitScope(provider, model))
+    .bind(provider, model === undefined ? "" : limitScope(provider, model), model ?? "")
     .all<
-      { id: string; secret: string; auth_type: string; account: string | null; proxy_pool: string | null; expires_at: number | null; cooldown_until: number; backoff_level: number; rr_at: number; strategy: string | null } & Limits
+      { id: string; secret: string; auth_type: string; account: string | null; proxy_pool: string | null; expires_at: number | null; cooldown_until: number; backoff_level: number; rr_at: number; strategy: string | null; pin: string | null } & Limits
     >();
+  // A fine-tuned model (ft_model, fine-tuning.ts) lives on one account only: only that one is asked ('' : the env key).
+  const pin = r.results[0]?.pin ?? null;
+  if (pin !== null) r.results = r.results.filter((x) => x.id === pin);
   // No row in connection_limit: every column is null, which reads as "never heard from".
   const limitsOf = (x: (typeof r.results)[number]): Limits | null => (x.requests_limit === null && x.tokens_limit === null ? null : x);
   /** Back at this time (unix seconds); at or before `now`: available. */
@@ -181,7 +185,7 @@ export async function candidatesFor(env: Env, provider: ProviderId, systemId: st
   const cooling = r.results.filter((x) => asideUntil(x) > now).sort((a, b) => asideUntil(a) - asideUntil(b));
   // A subscription provider is reached through its sign-ins only: a key in the environment is not one of them.
   // A media-only provider (media-providers/registry.ts) is not in PROVIDERS: its key in the environment is read the same way.
-  const envKey = isProvider(provider) && providerDef(provider).auth === "oauth" ? null : providerKey(env, provider, systemId);
+  const envKey = (isProvider(provider) && providerDef(provider).auth === "oauth") || (pin !== null && pin !== "") ? null : providerKey(env, provider, systemId);
   const fromEnv: Candidate[] = envKey ? [{ connection: null, backoffLevel: 0, account: null, proxyPool: null, key: () => Promise.resolve(envKey) }] : [];
   return [...free.map(account), ...fromEnv, ...cooling.map(account)];
 }
