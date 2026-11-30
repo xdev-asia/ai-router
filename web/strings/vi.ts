@@ -1346,6 +1346,8 @@ export const vi: Record<keyof typeof en, string> = {
   "prefs.codexRelayHint": "CODEX_RELAY_URL và CODEX_RELAY_SECRET: yêu cầu Codex đi qua một relay bên ngoài Cloudflare.",
   "providers.section.free": "Gói miễn phí",
   "providers.section.freeHint": "Nhà cung cấp cho key dùng miễn phí; hợp làm bước cuối trong combo Fallback",
+  "providers.section.media": "Nhà cung cấp media",
+  "providers.section.mediaHint": "Nhà cung cấp ảnh, video, giọng nói, chép lời và embedding có API riêng. Không phải model chat; mở một nhà cung cấp để quản lý khóa ở trang Media.",
   "providers.section.custom": "Nhà cung cấp tuỳ chỉnh",
   "providers.section.customHint": "Endpoint tương thích OpenAI hoặc Anthropic do bạn thêm. Client gửi <id>/<model> để dùng.",
   "providers.custom.addOpenai": "Thêm loại tương thích OpenAI",

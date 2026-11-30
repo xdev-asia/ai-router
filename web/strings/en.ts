@@ -1345,6 +1345,8 @@ export const en = {
   "providers.section.free": "Free tier",
   "providers.section.freeHint": "Providers that give a key with free use; good last steps in a Fallback combo",
   "providers.section.custom": "Custom providers",
+  "providers.section.media": "Media providers",
+  "providers.section.mediaHint": "Image, video, speech, transcription and embedding providers with their own API. They are not chat models; open one to manage its keys on the Media page.",
   "providers.section.customHint": "OpenAI or Anthropic compatible endpoints you add. Clients send <id>/<model> to reach them.",
   "providers.custom.addOpenai": "Add OpenAI compatible",
   "providers.custom.addAnthropic": "Add Anthropic compatible",
