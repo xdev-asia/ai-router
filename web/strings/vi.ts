@@ -640,6 +640,7 @@ export const vi: Record<keyof typeof en, string> = {
   "quota.allHidden": "Mọi dòng của tài khoản này đang bị ẩn.",
   "quota.noWindows": "Nhà cung cấp không báo hạn mức nào cho tài khoản này.",
   "quota.window.characters": "Ký tự",
+  "quota.window.neurons": "Neuron hôm nay (miễn phí 10.000/ngày)",
   "quota.noTraffic": "Nhà cung cấp này chưa có API hạn mức ở đây, và các câu trả lời qua tài khoản này chưa kèm hạn mức nào.",
   "quota.fromTraffic": "Theo hạn mức kèm câu trả lời gần nhất",
   "quota.noMatch": "Không có tài khoản nào khớp bộ lọc",

@@ -119,6 +119,7 @@ const WINDOW_BASE: Record<string, StringKey> = {
   key_limit: "quota.window.keyLimit",
   credits: "quota.window.credits",
   characters: "quota.window.characters",
+  neurons: "quota.window.neurons",
   premium_interactions: "quota.window.premium",
   chat: "quota.window.chat",
   completions: "quota.window.completions",

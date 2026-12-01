@@ -394,6 +394,8 @@ what the provider itself reports is shown:
 | `venice` | `/api/v1/api_keys/rate_limits` | API tier | balance per currency (USD, DIEM) |
 | `synthetic` | `/v2/quotas` (not counted against the limits, by its docs) | subscription | requests used, with the renewal |
 | `vercel-ai-gateway` | `/v1/credits` | not reported | USD balance and what was used |
+| `minimax`, `minimax-cn` | a Token Plan key: `/v1/token_plan/remains`; a pay-as-you-go key (`sk-api-`): `/account/query_balance` (api.minimax.io, api.minimaxi.com) | Token Plan or pay as you go | the 5-hour and weekly windows per model, with their resets; or the balance (USD on the global host, CNY on the China host: not named in the answer) |
+| `workers-ai` | GraphQL Analytics, dataset `aiInferenceAdaptive` (the token needs **Account Analytics Read** besides Workers AI) | not reported | neurons used since 00:00 UTC of the 10,000 a day every plan gets free; Workers Paid goes on past it, billed |
 
 Groq sends its limits only in the headers of an inference answer, never on the model list. Once real requests go
 through a Groq account, the page shows what Groq said with the last answer (`connection_limit`), at no cost. Before
@@ -402,7 +404,7 @@ page shows whichever is newer, with its age. The refresh buttons ask again; open
 not. A kept limit whose reset time has passed is
 shown as full again.
 
-These are plain GETs with the inference key; the ones added on 2026-11-30 come from each provider's API reference and
+These are plain GETs with the inference key (Workers AI: one GraphQL POST); the ones added on 2026-11-30 come from each provider's API reference and
 have not been called with a real key from here. Every other connected provider, media providers included, is listed
 too, after these. It is not asked: its rows are
 the limits its last answer to a real request carried (`x-ratelimit-*` headers, kept in `connection_limit` for routing),

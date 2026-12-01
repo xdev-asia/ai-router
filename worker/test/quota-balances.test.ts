@@ -94,4 +94,79 @@ describe("balances read from the provider's own API", () => {
     const list = JSON.parse((await admin(none, "GET", "/quota")).text) as { providers: string[] };
     expect(list.providers.slice(-2)).toEqual(["stability-ai", "openai"]);
   });
+
+  it("Workers AI: today's neurons from GraphQL Analytics with the account id and token of the key", async () => {
+    const account = "0123456789abcdef0123456789abcdef";
+    const id = await add("workers-ai", `${account}:cf-fake-token-0001-abcd`, true);
+    const up = fakeUpstream(() =>
+      json({ data: { viewer: { accounts: [{ aiInferenceAdaptiveGroups: [{ count: 3, sum: { totalNeurons: 2500.4 } }, { count: 1, sum: { totalNeurons: 499.6 } }] }] } }, errors: null }),
+    );
+    const q = await quota(up, id);
+    const req = up.calls[0]!;
+    expect(req.url).toBe("https://api.cloudflare.com/client/v4/graphql");
+    expect(req.headers.get("authorization")).toBe("Bearer cf-fake-token-0001-abcd");
+    const body = JSON.parse(up.bodies[0]!) as { query: string; variables: { accountTag: string; since: string } };
+    expect(body.query).toContain("aiInferenceAdaptiveGroups");
+    expect(body.variables.accountTag).toBe(account);
+    expect(body.variables.since).toMatch(/T00:00:00\.000Z$/);
+    const midnight = Math.floor(Date.parse(body.variables.since) / 1000) + 86400;
+    expect(q.windows).toEqual([{ name: "neurons", kind: "count", used: 3000, total: 10000, remaining_percent: 70, reset_at: midnight, period_seconds: 86400 }]);
+  });
+
+  it("Workers AI: a token without Account Analytics Read is said plainly, from a 403 or a GraphQL error", async () => {
+    const id = await add("workers-ai", "0123456789abcdef0123456789abcdef:cf-fake-token-0002-efgh", true);
+    let q = await quota(fakeUpstream(() => json({ errors: [{ message: "not authorized for that account" }] }, 403)), id);
+    expect(q.error).toMatchObject({ status: 403, message: expect.stringContaining("Account Analytics Read") });
+    q = await quota(fakeUpstream(() => json({ data: null, errors: [{ message: "not authorized for that account" }] })), id);
+    expect(q.error).toMatchObject({ status: 403 });
+    q = await quota(fakeUpstream(() => json({ data: null, errors: [{ message: "unknown field totalNeurons" }] })), id);
+    expect(q.error).toMatchObject({ status: 502, message: "Cloudflare analytics: unknown field totalNeurons" });
+    expect(JSON.stringify(q)).not.toContain("cf-fake-token");
+  });
+
+  it("MiniMax Token Plan: 5-hour and weekly windows per model, the percent trusted over the ambiguous count", async () => {
+    const id = await add("minimax", "mm-fake-plan-key-0001-abcd");
+    const up = fakeUpstream(() =>
+      json({
+        base_resp: { status_code: 0, status_msg: "success" },
+        model_remains: [
+          {
+            model_name: "MiniMax-M*",
+            start_time: 1776355200000,
+            end_time: 1776373200000,
+            current_interval_total_count: 1500,
+            current_interval_usage_count: 228,
+            current_interval_remaining_percent: 80,
+            current_weekly_total_count: 0,
+            current_weekly_usage_count: 0,
+            weekly_start_time: 1776009600000,
+            weekly_end_time: 1776614400000,
+          },
+          // No percent: the count is read as what is left (MiniMax's CLI does the same).
+          { model_name: "speech-2.8-hd", start_time: 1776297600000, end_time: 1776384000000, current_interval_total_count: 100, current_interval_usage_count: 75 },
+          // Unlimited: no row.
+          { model_name: "image-01", current_interval_total_count: 0, current_interval_status: 3 },
+        ],
+      }),
+    );
+    const q = await quota(up, id);
+    expect(up.calls[0]!.url).toBe("https://api.minimax.io/v1/token_plan/remains");
+    expect(up.calls[0]!.headers.get("authorization")).toBe("Bearer mm-fake-plan-key-0001-abcd");
+    expect(q).toMatchObject({ plan: "Token Plan", limit_reached: false });
+    expect(q.windows).toEqual([
+      { name: "MiniMax-M* · 5 hours", kind: "count", used: 300, total: 1500, remaining_percent: 80, reset_at: 1776373200, period_seconds: 18000 },
+      { name: "speech-2.8-hd · 5 hours", kind: "count", used: 25, total: 100, remaining_percent: 75, reset_at: 1776384000, period_seconds: 86400 },
+    ]);
+  });
+
+  it("MiniMax: a pay-as-you-go key reads its balance (CNY on the China host); a status code is an error", async () => {
+    const id = await add("minimax-cn", "sk-api-fake-key-0001-abcd");
+    let up = fakeUpstream(() => json({ available_amount: "98.00", cash_balance: "0.00", voucher_balance: "98.00", base_resp: { status_code: 0, status_msg: "success" } }));
+    let q = await quota(up, id);
+    expect(up.calls[0]!.url).toBe("https://api.minimaxi.com/account/query_balance");
+    expect(q).toMatchObject({ plan: "Pay as you go", windows: [{ name: "Balance (CNY)", kind: "balance", total: 98, currency: "CNY" }] });
+    up = fakeUpstream(() => json({ base_resp: { status_code: 1004, status_msg: "login fail" } }));
+    q = await quota(up, id);
+    expect(q.error).toEqual({ status: 401, message: "MiniMax: login fail" });
+  });
 });

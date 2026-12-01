@@ -638,6 +638,7 @@ export const en = {
   "quota.allHidden": "Every row of this account is hidden.",
   "quota.noWindows": "The provider reported no limits for this account.",
   "quota.window.characters": "Characters",
+  "quota.window.neurons": "Neurons today (10,000 free a day)",
   "quota.noTraffic": "This provider has no quota API here, and its answers through this account have carried no limits yet.",
   "quota.fromTraffic": "From the limits its last answer carried",
   "quota.noMatch": "No accounts match the current filters",
