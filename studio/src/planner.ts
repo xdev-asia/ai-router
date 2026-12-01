@@ -4,7 +4,8 @@ import type { Mode, Plan, Scene } from "./db.ts";
 /** About how long one scene lasts, in seconds. */
 export const SCENE_SECONDS = 5;
 
-export function planPrompt(topic: string, language: "vi" | "en", duration: number, mode: Mode): ChatMessage[] {
+/** `instructions`: a workflow's own words for the writer (tone, audience, format), put after the rules. */
+export function planPrompt(topic: string, language: "vi" | "en", duration: number, mode: Mode, instructions = ""): ChatMessage[] {
   const scenes = Math.max(2, Math.min(20, Math.round(duration / SCENE_SECONDS)));
   const lang = language === "vi" ? "Vietnamese" : "English";
   const kind =
@@ -27,6 +28,7 @@ export function planPrompt(topic: string, language: "vi" | "en", duration: numbe
         "narration: what the voice says in that scene, one or two short sentences, spoken naturally. The first scene hooks the viewer.",
         "visual: an English prompt for an image or video model: subject, setting, light, style, vertical 9:16 framing. No text or letters in the picture.",
         kind,
+        ...(instructions.trim() ? [`Also: ${instructions.trim()}`] : []),
       ].join("\n"),
     },
   ];

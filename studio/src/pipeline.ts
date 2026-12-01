@@ -54,7 +54,7 @@ const need = (p: Project): Plan => {
 
 const STEP_RUN: Record<Exclude<Step, "done">, StepRun> = {
   async script(d, p) {
-    const text = await d.ai.chat(p.chat_model, planPrompt(p.topic, p.language, p.duration, p.mode));
+    const text = await d.ai.chat(p.chat_model, planPrompt(p.topic, p.language, p.duration, p.mode, p.instructions ?? ""));
     return parsePlan(text, p.mode);
   },
 

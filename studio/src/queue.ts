@@ -6,11 +6,14 @@ import { projectDir, runProject, type PipelineDeps } from "./pipeline.ts";
 import { caption } from "./planner.ts";
 import { publisherOf } from "./publishers/index.ts";
 import type { PublishContext } from "./publishers/types.ts";
+import type { WorkflowRunner } from "./workflows.ts";
 
 export interface QueueDeps extends PipelineDeps {
   channelsKey: Buffer | null;
   publicBaseUrl: string | null;
   publish?: Partial<PublishContext>;
+  /** Workflows: started when their time comes, and their clips posted once rendered. */
+  workflows?: WorkflowRunner;
 }
 
 /** Public paths of a rendered project: served without sign-in so Instagram and Zalo can fetch them. */
@@ -44,7 +47,7 @@ export class Queue {
 
   /** Starts what is due; resolves when what it started has ended (tests await it). */
   async tick(): Promise<void> {
-    await Promise.all([this.nextProject(), this.nextPublication()]);
+    await Promise.all([this.nextProject(), this.nextPublication(), this.d.workflows?.tick()]);
   }
 
   private async nextProject(): Promise<void> {
@@ -55,6 +58,7 @@ export class Queue {
     this.d.store.updateProject(p.id, { status: "running", error: null });
     try {
       await runProject(this.d, p.id);
+      if (this.d.store.project(p.id)?.status === "done") this.d.workflows?.rendered(p.id);
     } catch (e) {
       this.d.store.updateProject(p.id, { status: "failed", error: message(e) });
       this.d.log?.(`project ${p.id} failed: ${message(e)}`);

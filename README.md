@@ -212,7 +212,8 @@ Telegram and Zalo OA. Every model call it makes goes through this gateway (scrip
 `/v1/audio/speech`, scenes by `/v1/images/generations` or `/v1/videos`), so keys, fallbacks and usage stay here.
 [studio/README.md](studio/README.md) has its steps, channels and API.
 
-The console's **Clips** page (`#/clips`, `#/clips/channels`, `#/clips/<id>`) is its UI:
+The console's **Clips** page (`#/clips`, `#/clips/workflows`, `#/clips/channels`, `#/clips/<id>`) is its UI. Workflows make
+clips by hand or on a schedule and post them ([studio/README.md](studio/README.md), Workflows):
 
 | Gateway path | What |
 |---|---|

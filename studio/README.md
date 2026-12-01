@@ -89,6 +89,30 @@ channel setting (`graph_version`, default `v23.0`).
 
 Scheduled publications wait in the database and go out at their time if the service is running then.
 
+## Workflows
+
+A workflow is a named recipe that makes clips and posts them, run by hand or on a schedule (console: Clips,
+Workflows). Its editor goes step by step:
+
+| Step | Settings |
+|---|---|
+| Trigger and topics | times (`HH:MM`), days of the week, time zone (default Asia/Ho_Chi_Minh); a list of topics, each run taking the next; when the list is empty, a subject the script model finds a new topic about (not one of the last 30 titles) |
+| Script | the chat model, language, length, and instructions added to the writer's prompt (tone, audience, format) |
+| Scenes | images, video or mixed; the image and video models; the image size |
+| Voice | the speech model and voice |
+| Review and post | wait for approval (default), or post by itself to the chosen channels, after a delay in minutes |
+
+Each run makes one project with these settings (tagged with the workflow), so it renders like any other. A clip of
+a workflow that posts by itself is put in line for its channels once rendered; one that waits shows **Approve and
+post** among the workflow's runs. A run that cannot start (no topic, a model error) is noted on the workflow as its
+last error; its next time is set either way. The schedule is checked with the queue, every 2 seconds.
+
+| API | |
+|---|---|
+| `GET /api/workflows`, `POST /api/workflows`, `GET`/`PUT`/`DELETE /api/workflows/:id` | the workflows; `GET :id` adds its last 20 runs with their posts. Deleting keeps the clips |
+| `POST /api/workflows/:id/run` | one run now: `{topic?}`, else the next of the list, else one the model finds |
+| `POST /api/projects/:id/approve` | a workflow's clip that waited: posted to the workflow's channels |
+
 ## Settings
 
 | Name | Value |
