@@ -915,8 +915,74 @@ body {
   align-items: center;
   gap: var(--x-space-2);
 }
-.wf-days,
-.wf-channels {
+.wf-head {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--x-space-3);
+  align-items: end;
+}
+/* The workflow editor: the palette above, the canvas, the selected step's settings beside it (under it when narrow). */
+.wf-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22rem;
+  grid-template-areas: "palette palette" "canvas inspector";
+  gap: var(--x-space-3);
+  align-items: start;
+}
+.wf-layout:not(:has(.wf-palette)) {
+  grid-template-areas: "canvas inspector";
+}
+.wf-palette { grid-area: palette; }
+.wf-canvas { grid-area: canvas; min-width: 0; }
+.wf-inspector { grid-area: inspector; min-width: 0; }
+.wf-canvas .x-nodeeditor {
+  height: clamp(26rem, 64vh, 46rem);
+}
+.wf-palette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--x-space-2) var(--x-space-6);
+}
+.wf-palette > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.wf-palette h3 {
+  font: var(--type-label);
+  margin: 0 0 var(--x-space-1);
+}
+.wf-palette ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--x-space-1);
+}
+.wf-palette li[draggable] {
+  cursor: grab;
+}
+.wf-issues {
+  margin: 0;
+  padding-left: var(--x-space-4);
+}
+@media (max-width: 1023.98px) {
+  .wf-layout,
+  .wf-layout:not(:has(.wf-palette)) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "palette" "canvas" "inspector";
+  }
+  .wf-layout:not(:has(.wf-palette)) {
+    grid-template-areas: "canvas" "inspector";
+  }
+}
+@media (max-width: 767.98px) {
+  .wf-canvas .x-nodeeditor {
+    height: 60vh;
+  }
+}
+.wf-days {
   display: flex;
   flex-wrap: wrap;
   gap: var(--x-space-2) var(--x-space-4);
@@ -924,8 +990,7 @@ body {
   margin: 0;
   padding: 0;
 }
-.wf-days legend,
-.wf-channels legend {
+.wf-days legend {
   font: var(--type-label);
   margin-bottom: var(--x-space-1);
 }
