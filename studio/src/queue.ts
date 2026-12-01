@@ -12,7 +12,7 @@ export interface QueueDeps extends PipelineDeps {
   channelsKey: Buffer | null;
   publicBaseUrl: string | null;
   publish?: Partial<PublishContext>;
-  /** Workflows: started when their time comes, and their clips posted once rendered. */
+  /** Workflows: started when their time comes, and their steps moved along on each tick. */
   workflows?: WorkflowRunner;
 }
 
@@ -58,7 +58,6 @@ export class Queue {
     this.d.store.updateProject(p.id, { status: "running", error: null });
     try {
       await runProject(this.d, p.id);
-      if (this.d.store.project(p.id)?.status === "done") this.d.workflows?.rendered(p.id);
     } catch (e) {
       this.d.store.updateProject(p.id, { status: "failed", error: message(e) });
       this.d.log?.(`project ${p.id} failed: ${message(e)}`);
@@ -96,7 +95,7 @@ export class Queue {
           videoUrl: base ? base + publicPath(project.id, "final.mp4") : null,
           coverUrl: base ? base + publicPath(project.id, "cover.jpg") : null,
           title: project.plan.title,
-          caption: caption(project.plan),
+          caption: pub.caption || caption(project.plan),
           hashtags: project.plan.hashtags,
           links,
         },

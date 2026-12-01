@@ -71,6 +71,8 @@ export interface Publication {
   url: string | null;
   error: string | null;
   updated_at: number;
+  /** The words of this post, when a workflow's Post step wrote its own; otherwise the plan's description and hashtags. */
+  caption?: string | null;
 }
 
 const SCHEMA = `
@@ -106,6 +108,8 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA);
+    const cols = new Set((this.db.prepare("PRAGMA table_info(publication)").all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has("caption")) this.db.exec("ALTER TABLE publication ADD COLUMN caption TEXT");
   }
 
   setting(key: string): string | null {
@@ -189,8 +193,8 @@ export class Store {
 
   insertPublication(p: Publication): void {
     this.db
-      .prepare("INSERT INTO publication (id, project_id, channel_id, status, scheduled_at, external_id, url, error, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(p.id, p.project_id, p.channel_id, p.status, p.scheduled_at, p.external_id, p.url, p.error, p.updated_at);
+      .prepare("INSERT INTO publication (id, project_id, channel_id, status, scheduled_at, external_id, url, error, updated_at, caption) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(p.id, p.project_id, p.channel_id, p.status, p.scheduled_at, p.external_id, p.url, p.error, p.updated_at, p.caption ?? null);
   }
 
   publication(id: string): Publication | null {

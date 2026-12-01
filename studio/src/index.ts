@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { join } from "node:path";
 import { AiRouter } from "./ai-router.ts";
 import { loadConfig } from "./config.ts";
+import { open } from "./crypto.ts";
 import { Store } from "./db.ts";
 import { Queue } from "./queue.ts";
 import { createApp, loadSettings } from "./server.ts";
@@ -14,7 +15,15 @@ loadSettings(store, config, ai);
 const log = (m: string) => console.log(new Date().toISOString(), m);
 const workflows = new Workflows(store);
 let kick = () => {};
-const runner = new WorkflowRunner({ store, workflows, chat: (model, messages) => ai.chat(model, messages, 0.9), kick: () => kick(), log });
+const runner = new WorkflowRunner({
+  store,
+  workflows,
+  chat: (model, messages, temperature) => ai.chat(model, messages, temperature),
+  kick: () => kick(),
+  log,
+  publicBaseUrl: () => config.publicBaseUrl,
+  open: config.channelsKey ? (sealed) => open<{ v: string }>(config.channelsKey!, sealed).v : undefined,
+});
 const queue = new Queue({ store, ai, dataDir: config.dataDir, subtitleFont: config.subtitleFont, fontsDir: config.fontsDir, channelsKey: config.channelsKey, publicBaseUrl: config.publicBaseUrl, log, workflows: runner });
 kick = () => void queue.tick();
 const app = createApp({ store, ai, config, kick, applySettings: (s) => queue.setPublicBaseUrl(s.publicBaseUrl), workflows, runner });
