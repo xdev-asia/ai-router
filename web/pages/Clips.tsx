@@ -11,6 +11,7 @@ import {
   Field,
   FormDialog,
   IconButton,
+  RadioGroup,
   Segmented,
   Select,
   Skeleton,
@@ -24,6 +25,7 @@ import { ApiError, api, useLoad } from "../api";
 import { t, useLang, type StringKey } from "../i18n";
 import { useNotify } from "../notify";
 import { ui } from "../ui-labels";
+import { useHashParams } from "../url-state";
 
 /** Clip Studio (studio/, reached through /admin/studio, worker/studio.ts). Types follow studio/README.md, API. */
 type Status = "queued" | "running" | "failed" | "done";
@@ -101,7 +103,20 @@ interface ChannelKind {
   name: string;
   secretFields: ChannelField[];
   configFields: ChannelField[];
+  /** Sign-in with the platform's page: the app's fields to type, and the config fields the sign-in fills. */
+  oauth?: { appFields: ChannelField[]; fills: string[] } | null;
 }
+/** GET /studio/api/oauth/<state>: a sign-in after the platform sent the browser back. */
+interface OAuthResult {
+  kind: string;
+  status: "waiting" | "done" | "choose" | "error";
+  channel: { id: string; name: string } | null;
+  options: { id: string; name: string }[];
+  message: string | null;
+}
+
+/** Where the platform sends the browser back: the gateway's public callback (studio.ts studioOAuthRoutes). */
+export const oauthRedirectUri = (origin: string) => `${origin}/studio/oauth/callback`;
 interface Channel {
   id: string;
   kind: string;
@@ -641,6 +656,8 @@ function ChannelsPanel({ canStore }: { canStore: boolean }) {
   const [removing, setRemoving] = useState<Channel | null>(null);
   const [busy, setBusy] = useState(false);
   const kindName = (k: string) => (kinds.status === "ready" ? (kinds.data.kinds.find((x) => x.kind === k)?.name ?? k) : k);
+  // Back from a platform's sign-in: #/clips/channels?oauth=<state>.
+  const [params, setParams] = useHashParams("#/clips/channels", { oauth: "" });
 
   const columns: DataTableColumn<Channel>[] = [
     { key: "name", header: t("clips.channel.name"), cell: (c) => c.name },
@@ -692,6 +709,19 @@ function ChannelsPanel({ canStore }: { canStore: boolean }) {
           }}
         />
       )}
+      {params.oauth && (
+        <OAuthResultDialog
+          state={params.oauth}
+          kindName={kindName}
+          onClose={(added) => {
+            setParams({ oauth: "" });
+            if (added) {
+              notify(t("clips.oauth.added", { name: added }));
+              reload();
+            }
+          }}
+        />
+      )}
       {removing && (
         <Dialog
           modal
@@ -730,7 +760,14 @@ function ChannelDialog({ kind, onCancel, onSaved }: { kind: ChannelKind; onCance
   const [config, setConfig] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const missing = [...kind.secretFields.filter((f) => !f.optional && !secret[f.key]?.trim()), ...kind.configFields.filter((f) => !f.optional && !config[f.key]?.trim())];
+  // A kind with sign-in starts there; typing the tokens by hand stays one click away.
+  const [mode, setMode] = useState<"oauth" | "manual">(kind.oauth ? "oauth" : "manual");
+  const oauth = mode === "oauth" ? kind.oauth : null;
+  const configFields = oauth ? kind.configFields.filter((f) => !oauth.fills.includes(f.key)) : kind.configFields;
+  const redirectUri = oauthRedirectUri(window.location.origin);
+  const missing = oauth
+    ? [...oauth.appFields.filter((f) => !f.optional && !secret[f.key]?.trim()), ...configFields.filter((f) => !f.optional && !config[f.key]?.trim())]
+    : [...kind.secretFields.filter((f) => !f.optional && !secret[f.key]?.trim()), ...kind.configFields.filter((f) => !f.optional && !config[f.key]?.trim())];
 
   async function submit() {
     if (missing.length) {
@@ -740,6 +777,13 @@ function ChannelDialog({ kind, onCancel, onSaved }: { kind: ChannelKind; onCance
     setBusy(true);
     setError(null);
     try {
+      if (oauth) {
+        const app = Object.fromEntries(oauth.appFields.map((f) => [f.key, secret[f.key]?.trim() ?? ""]));
+        const r = await api<{ authorize_url: string }>(`${BASE}/oauth/start`, { body: { kind: kind.kind, name: name.trim(), app, config, redirect_uri: redirectUri } });
+        // The platform's page; it sends the browser back to the gateway, then here.
+        window.location.assign(r.authorize_url);
+        return;
+      }
       await api(`${BASE}/channels`, { body: { kind: kind.kind, name: name.trim(), secret, config } });
       onSaved();
     } catch (e) {
@@ -750,9 +794,49 @@ function ChannelDialog({ kind, onCancel, onSaved }: { kind: ChannelKind; onCance
   }
 
   return (
-    <FormDialog title={t("clips.channel.addTitle", { kind: kind.name })} submitLabel={t("common.save")} labels={ui(lang).formDialog} busy={busy} error={error ?? undefined} onCancel={onCancel} onSubmit={() => void submit()}>
-      <Field label={t("clips.channel.name")} value={name} onChange={(e) => setName(e.target.value)} />
-      {kind.secretFields.map((f) => (
+    <FormDialog
+      title={t("clips.channel.addTitle", { kind: kind.name })}
+      submitLabel={oauth ? t("clips.oauth.signIn", { name: kind.name }) : t("common.save")}
+      labels={ui(lang).formDialog}
+      busy={busy}
+      error={error ?? undefined}
+      onCancel={onCancel}
+      onSubmit={() => void submit()}
+    >
+      {kind.oauth && (
+        <Segmented
+          label={t("clips.oauth.how")}
+          value={mode}
+          onChange={(v) => setMode(v as "oauth" | "manual")}
+          options={[
+            { value: "oauth", label: t("clips.oauth.modeSignIn") },
+            { value: "manual", label: t("clips.oauth.modeManual") },
+          ]}
+        />
+      )}
+      <Field label={t("clips.channel.name")} hint={oauth ? t("clips.oauth.nameHint") : undefined} value={name} onChange={(e) => setName(e.target.value)} />
+      {oauth && (
+        <>
+          <Field label={t("clips.oauth.redirect")} hint={t("clips.oauth.redirectHint", { name: kind.name })} labels={ui(lang).field} value={redirectUri} readOnly onFocus={(e) => e.currentTarget.select()} />
+          {oauth.appFields.map((f) => (
+            <Field
+              key={f.key}
+              label={f.label}
+              hint={f.help}
+              type={/secret/i.test(f.key) ? "password" : "text"}
+              autoComplete="off"
+              labels={ui(lang).field}
+              value={secret[f.key] ?? ""}
+              onChange={(e) => setSecret({ ...secret, [f.key]: e.target.value })}
+            />
+          ))}
+          {configFields.map((f) => (
+            <Field key={f.key} label={f.label + (f.optional ? ` (${t("clips.optional")})` : "")} hint={f.help} labels={ui(lang).field} value={config[f.key] ?? ""} onChange={(e) => setConfig({ ...config, [f.key]: e.target.value })} />
+          ))}
+          <p className="muted">{t("clips.oauth.note")}</p>
+        </>
+      )}
+      {!oauth && kind.secretFields.map((f) => (
         <Field
           key={f.key}
           label={f.label + (f.optional ? ` (${t("clips.optional")})` : "")}
@@ -764,10 +848,68 @@ function ChannelDialog({ kind, onCancel, onSaved }: { kind: ChannelKind; onCance
           onChange={(e) => setSecret({ ...secret, [f.key]: e.target.value })}
         />
       ))}
-      {kind.configFields.map((f) => (
-        <Field key={f.key} label={f.label + (f.optional ? ` (${t("clips.optional")})` : "")} hint={f.help} value={config[f.key] ?? ""} onChange={(e) => setConfig({ ...config, [f.key]: e.target.value })} />
-      ))}
+      {!oauth &&
+        kind.configFields.map((f) => (
+          <Field key={f.key} label={f.label + (f.optional ? ` (${t("clips.optional")})` : "")} hint={f.help} value={config[f.key] ?? ""} onChange={(e) => setConfig({ ...config, [f.key]: e.target.value })} />
+        ))}
       <p className="muted">{t("clips.channel.sealed")}</p>
     </FormDialog>
+  );
+}
+
+/** After a platform's sign-in: the channel added, a Page or account to pick, or why it failed. */
+function OAuthResultDialog({ state, kindName, onClose }: { state: string; kindName: (k: string) => string; onClose: (added: string | null) => void }) {
+  const [lang] = useLang();
+  const [result, reload] = useLoad<OAuthResult>(`${BASE}/oauth/${encodeURIComponent(state)}`);
+  const [choice, setChoice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const r = result.status === "ready" ? result.data : null;
+
+  useEffect(() => {
+    if (r?.status === "done" && r.channel) onClose(r.channel.name);
+    // A sign-in still waiting (the callback has not reached the studio yet) is asked again shortly.
+    if (r?.status === "waiting") {
+      const id = window.setTimeout(reload, 1500);
+      return () => window.clearTimeout(id);
+    }
+    return undefined;
+  }, [r?.status]);
+
+  if (r?.status === "choose") {
+    return (
+      <FormDialog
+        title={t("clips.oauth.chooseTitle", { kind: kindName(r.kind) })}
+        submitLabel={t("common.save")}
+        labels={ui(lang).formDialog}
+        busy={busy}
+        error={error ?? undefined}
+        onCancel={() => onClose(null)}
+        onSubmit={async () => {
+          if (!choice) {
+            setError(t("clips.oauth.choosePick"));
+            return;
+          }
+          setBusy(true);
+          setError(null);
+          try {
+            const res = await api<{ channel: { name: string } }>(`${BASE}/oauth/${encodeURIComponent(state)}/choose`, { body: { id: choice } });
+            onClose(res.channel.name);
+          } catch (e) {
+            setError(errorText(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <RadioGroup name="oauth-choice" orientation="vertical" label={t("clips.oauth.chooseLabel")} value={choice} onChange={setChoice} options={r.options.map((o) => ({ value: o.id, label: o.name }))} />
+      </FormDialog>
+    );
+  }
+  const failed = result.status === "error" ? t("clips.oauth.unknown") : r?.status === "error" ? (r.message ?? t("error.generic")) : null;
+  return (
+    <Dialog modal title={t("clips.oauth.resultTitle")} labels={ui(lang).dialog} confirmLabel={t("common.close")} onConfirm={() => onClose(null)} onCancel={() => onClose(null)}>
+      {failed ? <Banner tone="danger" title={t("clips.oauth.failed")}>{failed}</Banner> : <Skeleton lines={2} announce labels={{ loading: t("clips.oauth.waiting") }} />}
+    </Dialog>
   );
 }

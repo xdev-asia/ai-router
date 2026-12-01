@@ -106,6 +106,35 @@ export function studioAdminRoutes(a: Hono<AppEnv>, send: Upstream): void {
   });
 }
 
+const OAUTH_STATE = /^[A-Za-z0-9_-]{40,64}$/;
+
+/**
+ * Public, no sign-in: where a platform sends the browser back after a channel's sign-in (register
+ * https://<host>/studio/oauth/callback on the platform's app). The code goes to the studio with STUDIO_SECRET; the
+ * state is the studio's own random one, used once. The browser goes on to the console's Channels page, which reads
+ * the result by the state (with console sign-in). Neither the code nor any token is in that address.
+ */
+export function studioOAuthRoutes(app: Hono<AppEnv>, send: Upstream): void {
+  app.get("/studio/oauth/callback", async (c) => {
+    const base = studioBase(c);
+    const state = c.req.query("state") ?? "";
+    if (!base || !OAUTH_STATE.test(state)) return c.text("This sign-in is not known here. Start it again from the console (Clips, Channels).", 400, { "cache-control": "no-store" });
+    const body = { state, code: c.req.query("code") ?? null, error: c.req.query("error_description") || c.req.query("error") || null };
+    try {
+      await send(
+        new Request(`${base.url}/api/oauth/finish`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${base.secret}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      );
+    } catch {
+      return c.text("Could not reach the studio. Start the sign-in again from the console.", 502, { "cache-control": "no-store" });
+    }
+    return c.redirect(`/#/clips/channels?oauth=${state}`, 302);
+  });
+}
+
 /** Public, no sign-in: a finished clip or its cover (project ids are random UUIDs). */
 export function studioFileRoutes(app: Hono<AppEnv>, send: Upstream): void {
   app.get("/studio/files/:name{[0-9a-f-]{36}\\.(mp4|jpg)}", async (c) => {

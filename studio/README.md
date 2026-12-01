@@ -62,6 +62,27 @@ When a platform hands back a new refresh token (TikTok, Zalo), the new one is st
 | Telegram (`telegram`) | The MP4 by the Bot API's `sendVideo` | A bot token from @BotFather, the bot an admin of the channel; `@channel` or a chat id | Bots send files of 50 MB at most |
 | Zalo OA (`zalo`) | An article: cover (`/files/<id>.jpg`), description, and links to the clip (the project's other channels that are done, then `/files/<id>.mp4`) | App id, app secret key, an OA refresh token (Zalo for Developers, OA API permissions) | Not the video itself: OA article videos go through Zalo's own upload and review, not done here. Needs `PUBLIC_BASE_URL` for the cover. Publish to YouTube first so the article links there. Zalo refresh tokens work once; the stored one changes after each post |
 
+**Sign in instead of pasting tokens.** In the console, Clips, Channels, Add channel: YouTube, TikTok, Facebook,
+Instagram and Zalo offer **Sign in** (the default) besides **Paste tokens**. Give your app's id and secret on the
+platform and register the redirect URL the dialog shows, `https://<gateway host>/studio/oauth/callback`, exactly, in
+that app. The browser goes to the platform's page and back to the gateway, which hands the code to the studio
+(`POST /api/oauth/finish`, with the shared secret); the studio trades it for what posting needs and stores it sealed,
+as for a channel added by hand. When the account has several Pages (Facebook) or Instagram accounts, the console asks
+which. A sign-in waits 15 minutes, in memory.
+
+| Channel | Signs in with | Asked for | Stored |
+|---|---|---|---|
+| YouTube | Google OAuth (web server flow, `access_type=offline`, `prompt=consent`) | `youtube.upload`, `youtube.readonly` (the channel's name) | client id and secret, refresh token |
+| TikTok | Login Kit for Web v2 | `user.info.basic,video.publish` | client key and secret, refresh token (180 days, rotated on each post) |
+| Facebook | Facebook Login (Graph v27.0), long-lived user token, then `/me/accounts` | `pages_show_list,pages_read_engagement,pages_manage_posts` | the chosen Page's token (does not expire) and id |
+| Instagram | Facebook Login, then the Pages' `instagram_business_account` | `instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement` | the Page token and the Instagram user id |
+| Zalo OA | `oauth.zaloapp.com/v4/oa/permission` with PKCE [Unverified: Zalo's OA docs tell to build this link in its console] | the permissions set on the app | app id, secret key, refresh token (3 months, used once) |
+
+Platform rules to know: a Google app in "Testing" gets refresh tokens that die after 7 days (publish the app);
+TikTok posts privately until its app is audited; Zalo wants the callback's domain verified; Meta wants the app's
+products (Facebook Login, the permissions) set up and, for other people's Pages, App Review. None of the sign-ins has
+been run against the real platforms yet.
+
 None of the publishers has been run against the real platforms: each is tested against a fake server
 (`test/publishers.test.ts`), so the first real post of each channel is its real test. The Graph API version is a
 channel setting (`graph_version`, default `v23.0`).

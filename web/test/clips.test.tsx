@@ -147,4 +147,56 @@ describe("clips", () => {
     await vi.waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/admin/studio/api/channels")).toBe(true));
     expect(calls.find((c) => c.url === "/admin/studio/api/channels" && c.method === "POST")!.body).toEqual({ kind: "telegram", name: "Telegram", secret: { bot_token: "fake-bot-token" }, config: { chat_id: "@mine" } });
   });
+
+  it("signs a channel in: the app's fields and the redirect URL, then the platform's page", async () => {
+    const yt = {
+      kind: "youtube",
+      name: "YouTube",
+      secretFields: [{ key: "refresh_token", label: "Refresh token" }],
+      configFields: [{ key: "privacy", label: "Privacy", optional: true }],
+      oauth: { appFields: [{ key: "client_id", label: "OAuth client ID" }, { key: "client_secret", label: "OAuth client secret" }], fills: [] },
+    };
+    routes["GET /admin/studio/api/channel-kinds"] = () => json({ canStore: true, kinds: [yt] });
+    routes["POST /admin/studio/api/oauth/start"] = () => json({ state: "s".repeat(43), authorize_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" });
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, origin: "https://gw.example", hash: "#/clips/channels" });
+    show("#/clips/channels");
+    fireEvent.change(await screen.findByLabelText(t("clips.channel.add")), { target: { value: "youtube" } });
+    const dialog = await screen.findByRole("dialog");
+    expect((within(dialog).getByLabelText(t("clips.oauth.redirect")) as HTMLInputElement).value).toBe("https://gw.example/studio/oauth/callback");
+    expect(within(dialog).queryByLabelText("Refresh token")).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("OAuth client ID"), { target: { value: "cid" } });
+    fireEvent.change(within(dialog).getByLabelText("OAuth client secret"), { target: { value: "fake-secret" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: t("clips.oauth.signIn", { name: "YouTube" }) }));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?x=1"));
+    expect(calls.find((c) => c.url === "/admin/studio/api/oauth/start")!.body).toEqual({
+      kind: "youtube",
+      name: "YouTube",
+      app: { client_id: "cid", client_secret: "fake-secret" },
+      config: {},
+      redirect_uri: "https://gw.example/studio/oauth/callback",
+    });
+  });
+
+  it("back from the platform: picks a Page when there are several", async () => {
+    const state = "p".repeat(43);
+    routes["GET /admin/studio/api/channel-kinds"] = () => json({ canStore: true, kinds: [{ kind: "facebook", name: "Facebook", secretFields: [], configFields: [], oauth: { appFields: [], fills: ["page_id"] } }] });
+    routes[`GET /admin/studio/api/oauth/${state}`] = () => json({ kind: "facebook", status: "choose", channel: null, options: [{ id: "111", name: "Say It OK" }, { id: "222", name: "xDev" }], message: null });
+    routes[`POST /admin/studio/api/oauth/${state}/choose`] = () => json({ channel: { id: "c9", name: "xDev" } }, 201);
+    window.location.hash = `#/clips/channels?oauth=${state}`;
+    show(`#/clips/channels?oauth=${state}`);
+    const dialog = await screen.findByRole("dialog", { name: t("clips.oauth.chooseTitle", { kind: "Facebook" }) });
+    fireEvent.click(within(dialog).getByLabelText("xDev"));
+    fireEvent.click(within(dialog).getByRole("button", { name: t("common.save") }));
+    await vi.waitFor(() => expect(calls.find((c) => c.url === `/admin/studio/api/oauth/${state}/choose`)?.body).toEqual({ id: "222" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("back from the platform: says why a sign-in failed", async () => {
+    const state = "e".repeat(43);
+    routes[`GET /admin/studio/api/oauth/${state}`] = () => json({ kind: "zalo", status: "error", channel: null, options: [], message: "Zalo: Invalid code" });
+    window.location.hash = `#/clips/channels?oauth=${state}`;
+    show(`#/clips/channels?oauth=${state}`);
+    expect(await screen.findByText("Zalo: Invalid code")).toBeTruthy();
+  });
 });

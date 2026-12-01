@@ -12,7 +12,7 @@ import { openaiRoutes } from "./openai";
 import { logRequest } from "./logs";
 import { anthropicRoutes, type Upstream } from "./proxy";
 import { skillRoutes } from "./skills";
-import { studioFileRoutes } from "./studio";
+import { studioFileRoutes, studioOAuthRoutes } from "./studio";
 import { telegramRoutes, telegramTick } from "./telegram";
 import { withDeadlines, withTimeouts } from "./timeouts";
 
@@ -106,6 +106,7 @@ export function makeApp(deps: Deps): Hono<AppEnv> {
   app.route("/mcp", mcpRoutes(adminRoutes(upstream, idp, { trusted: true })));
   app.route("/skills", skillRoutes());
   studioFileRoutes(app, deps.upstream);
+  studioOAuthRoutes(app, deps.upstream);
   // The owner's Telegram bot: Telegram posts the bot's updates here (telegram.ts).
   telegramRoutes(app, upstream);
   const anthropic = anthropicRoutes(upstream);
