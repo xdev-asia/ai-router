@@ -8,10 +8,11 @@ import type { Config } from "./config.ts";
 import { open, seal } from "./crypto.ts";
 import type { Mode, Project, Step, Store } from "./db.ts";
 import { STEPS, projectDir, rewind } from "./pipeline.ts";
+import { graphFrom, issuesOf } from "./graph.ts";
 import { PendingLogins, challengeOf, newVerifier, oauthKind, type Grant, type Option } from "./oauth.ts";
 import { PUBLISHERS, publisherOf } from "./publishers/index.ts";
 import type { PublishContext } from "./publishers/types.ts";
-import { WorkflowRunner, Workflows, workflowFrom, type Workflow } from "./workflows.ts";
+import { WorkflowRunner, Workflows, runView, workflowFrom, workflowView, type Workflow } from "./workflows.ts";
 
 export interface ServerDeps {
   store: Store;
@@ -350,30 +351,51 @@ export function createApp(d: ServerDeps): Hono {
     return c.json({ channel: shown }, 201);
   });
 
-  // Workflows: a recipe that makes clips (by hand or on a schedule) and posts them.
+  // Workflows: a graph of steps (graph.ts) that makes clips, by hand or on a schedule, and posts them.
   const workflows = d.workflows ?? new Workflows(d.store);
-  const runner = d.runner ?? new WorkflowRunner({ store: d.store, workflows, chat: (m, msgs) => d.ai.chat(m, msgs, 0.9), kick: d.kick });
-  const workflowView = (w: Workflow) => ({ ...w, topics_left: w.topics.length });
+  const runner =
+    d.runner ??
+    new WorkflowRunner({
+      store: d.store,
+      workflows,
+      chat: (m, msgs, t) => d.ai.chat(m, msgs, t),
+      kick: d.kick,
+      publicBaseUrl: () => d.config.publicBaseUrl,
+      open: d.config.channelsKey ? (sealed) => open<{ v: string }>(d.config.channelsKey!, sealed).v : undefined,
+    });
+  const channelExists = (id: string) => !!d.store.channel(id);
+  const view = (w: Workflow) => workflowView(w, channelExists);
 
-  app.get("/api/workflows", (c) => c.json({ workflows: workflows.list().map(workflowView) }));
+  app.get("/api/workflows", (c) =>
+    c.json({
+      workflows: workflows.list().map((w) => {
+        const { graph, issues, ...rest } = view(w);
+        const last = workflows.runs(w.id, 1)[0];
+        return { ...rest, steps: graph.nodes.length, issues: issues.length, last_run: last ? { id: last.id, status: last.status, topic: last.topic, created_at: last.created_at } : null };
+      }),
+    }),
+  );
 
   app.get("/api/workflows/:id", (c) => {
     const w = workflows.get(c.req.param("id"));
     if (!w) return c.json({ error: "no such workflow" }, 404);
-    const runs = workflows.projectIds(w.id).flatMap((pid) => {
-      const p = d.store.project(pid);
-      return p ? [{ ...summary(p), publications: d.store.publications(pid).map((x) => ({ channel_id: x.channel_id, status: x.status, url: x.url, scheduled_at: x.scheduled_at })) }] : [];
-    });
-    return c.json({ workflow: workflowView(w), runs });
+    return c.json({ workflow: view(w), runs: workflows.runs(w.id).map((r) => runView(r, workflows.tasks(r.id))) });
   });
 
   const saveWorkflow = async (c: Context, old: Workflow | null): Promise<Response> => {
-    const w = workflowFrom(await c.req.json().catch(() => null), old, (id) => !!d.store.channel(id), Date.now());
+    const key = d.config.channelsKey;
+    const w = workflowFrom(await c.req.json().catch(() => null), old, { channelExists, seal: key ? (v) => seal(key, { v }) : undefined, now: Date.now() });
     if (typeof w === "string") return c.json({ error: w }, 400);
     workflows.save(w);
-    return c.json({ workflow: workflowView(w) }, old ? 200 : 201);
+    return c.json({ workflow: view(w) }, old ? 200 : 201);
   };
   app.post("/api/workflows", (c) => saveWorkflow(c, null));
+  /** What would stop `graph` from running, without saving it: the editor asks as the owner draws. */
+  app.post("/api/workflows/check", async (c) => {
+    const b = (await c.req.json().catch(() => null)) as { graph?: unknown } | null;
+    const g = graphFrom(b?.graph);
+    return typeof g === "string" ? c.json({ error: g }, 400) : c.json({ issues: issuesOf(g, channelExists) });
+  });
   app.put("/api/workflows/:id", async (c): Promise<Response> => {
     const old = workflows.get(c.req.param("id"));
     return old ? saveWorkflow(c, old) : c.json({ error: "no such workflow" }, 404);
@@ -383,25 +405,40 @@ export function createApp(d: ServerDeps): Hono {
     return c.body(null, 204);
   });
 
-  /** One run now: `topic`, or the next of the list, or one the chat model finds. */
+  /** One run now: `topic` skips the Topic step's choice. */
   app.post("/api/workflows/:id/run", async (c) => {
     if (!workflows.get(c.req.param("id"))) return c.json({ error: "no such workflow" }, 404);
     const b = (await c.req.json().catch(() => null)) as { topic?: unknown } | null;
     try {
-      const p = await runner.run(c.req.param("id"), typeof b?.topic === "string" ? b.topic : undefined);
-      return c.json({ project: summary(p) }, 201);
+      const r = runner.start(c.req.param("id"), typeof b?.topic === "string" ? b.topic : undefined);
+      return c.json({ run: runView(r, workflows.tasks(r.id)) }, 201);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
     }
   });
 
-  /** A workflow's clip that waited for review: posted to the workflow's channels now. */
-  app.post("/api/projects/:id/approve", (c) => {
+  app.get("/api/runs/:id", (c) => {
+    const r = workflows.run(c.req.param("id"));
+    return r ? c.json({ run: runView(r, workflows.tasks(r.id)) }) : c.json({ error: "no such run" }, 404);
+  });
+
+  /** A Review step that waits: `approve` lets the clip go on, `reject` stops that branch. */
+  app.post("/api/runs/:id/tasks/:task/:verdict{approve|reject}", (c) => {
+    const t = workflows.task(c.req.param("task"));
+    if (!t || t.run_id !== c.req.param("id")) return c.json({ error: "no such step" }, 404);
     try {
-      return c.json({ publications: runner.approve(c.req.param("id")) });
+      if (c.req.param("verdict") === "approve") runner.approve(t.id);
+      else runner.reject(t.id);
+      return c.json({ run: runView(workflows.run(t.run_id)!, workflows.tasks(t.run_id)) });
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
     }
+  });
+
+  /** Every Review step that waits on this clip lets it go on. */
+  app.post("/api/projects/:id/approve", (c) => {
+    const n = runner.approveProject(c.req.param("id"));
+    return n ? c.json({ approved: n }) : c.json({ error: "no review waits on this clip" }, 409);
   });
 
   app.delete("/api/channels/:id", (c) => {

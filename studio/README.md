@@ -91,27 +91,44 @@ Scheduled publications wait in the database and go out at their time if the serv
 
 ## Workflows
 
-A workflow is a named recipe that makes clips and posts them, run by hand or on a schedule (console: Clips,
-Workflows). Its editor goes step by step:
+A workflow is a graph of steps the owner draws in the console (Clips, Workflows): drag steps onto the canvas and
+join an output to an input. Each step has one way in, and an output may feed many steps, so one clip can go to
+several channels, or one script become clips in two languages. A run goes down the graph from the trigger; each step
+hands what it knows (topic, script, clip, links, values) to the steps joined to it.
 
-| Step | Settings |
-|---|---|
-| Trigger and topics | times (`HH:MM`), days of the week, time zone (default Asia/Ho_Chi_Minh); a list of topics, each run taking the next; when the list is empty, a subject the script model finds a new topic about (not one of the last 30 titles) |
-| Script | the chat model, language, length, and instructions added to the writer's prompt (tone, audience, format) |
-| Scenes | images, video or mixed; the image and video models; the image size |
-| Voice | the speech model and voice |
-| Review and post | wait for approval (default), or post by itself to the chosen channels, after a delay in minutes |
+| Step | Does | Settings |
+|---|---|---|
+| Trigger | where a run starts: by hand, or at its times | times (`HH:MM`), days of the week, time zone (default Asia/Ho_Chi_Minh) |
+| Topic | picks the topic: the next of its list, or a new one the chat model finds (not one of the workflow's last 30 titles) | topics, prompt, chat model |
+| Script | writes title, description, hashtags and scenes | chat model, language, length, images/video/mixed, instructions for the writer |
+| Translate | the script's words in another language; the pictures stay | language, chat model (default: the script's) |
+| Scenes | the models that draw the scenes | image model, size, video model (video or mixed scripts) |
+| Voice | the speech model; without a Voice step the clip has no voice | speech model, voice |
+| Render | makes a project from what came before and waits for its MP4 | |
+| AI prompt | asks a chat model and keeps the answer under a name (`caption` by default) | chat model, prompt (a template), name |
+| HTTP | calls an `https` URL (not this machine or a private network): by default a JSON body with the topic, title, links and values | URL, method, body template, auth header value (sealed with `CHANNELS_KEY`, never shown again), name for the answer |
+| Condition | goes out of **yes** or **no** | language, weekday (0 = Sunday), hour, topic, title or a kept value; equals, differs, contains, lacks, greater, less |
+| Delay | waits | minutes |
+| Review | waits until the owner approves (the branch goes on) or rejects (it stops) | |
+| Post | puts the clip in line for a channel and waits until it is posted | channel, caption template (default: the kept `caption`, else description and hashtags) |
 
-Each run makes one project with these settings (tagged with the workflow), so it renders like any other. A clip of
-a workflow that posts by itself is put in line for its channels once rendered; one that waits shows **Approve and
-post** among the workflow's runs. A run that cannot start (no topic, a model error) is noted on the workflow as its
-last error; its next time is set either way. The schedule is checked with the queue, every 2 seconds.
+Templates take `{{topic}}`, `{{title}}`, `{{description}}`, `{{hashtags}}`, `{{caption}}`, `{{script}}`,
+`{{language}}`, `{{video_url}}`, `{{cover_url}}`, `{{post_url}}`, `{{date}}` and the values earlier steps kept
+(`{{name}}` or `{{var.name}}`).
+
+Saving checks the graph's shape (known steps, ports, one trigger, one way into each step, no loop) and lists, step by
+step, what would stop it from running (a model not picked, a Render with no Script before it); a run is refused while
+the list is not empty. A run keeps a copy of the graph it started with; its steps are rows that wait (render, delay,
+review, post) and are looked at again with the queue, every 2 seconds, so a restart goes on where it stopped. A run
+that fails is noted on the workflow as its last error. Workflows saved before graphs are read as the same chain.
 
 | API | |
 |---|---|
-| `GET /api/workflows`, `POST /api/workflows`, `GET`/`PUT`/`DELETE /api/workflows/:id` | the workflows; `GET :id` adds its last 20 runs with their posts. Deleting keeps the clips |
-| `POST /api/workflows/:id/run` | one run now: `{topic?}`, else the next of the list, else one the model finds |
-| `POST /api/projects/:id/approve` | a workflow's clip that waited: posted to the workflow's channels |
+| `GET /api/workflows`, `POST /api/workflows`, `GET`/`PUT`/`DELETE /api/workflows/:id` | the workflows (`{name, enabled, graph: {nodes, edges}}`); `GET :id` adds `issues` and its last 20 runs with their steps. Deleting keeps the clips |
+| `POST /api/workflows/:id/run` | one run now; `{topic?}` skips the Topic step's choice |
+| `GET /api/runs/:id` | a run and its steps |
+| `POST /api/runs/:id/tasks/:task/approve`, `…/reject` | a Review step that waits |
+| `POST /api/projects/:id/approve` | every Review step that waits on this clip |
 
 ## Settings
 

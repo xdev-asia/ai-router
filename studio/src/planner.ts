@@ -70,3 +70,41 @@ export function caption(plan: Plan, max = 2200): string {
   const tags = plan.hashtags.map((h) => `#${h}`).join(" ");
   return [plan.description, tags].filter(Boolean).join("\n\n").slice(0, max);
 }
+
+/** Asks for the plan's words in `language`: title, description, hashtags and each scene's narration. The visual prompts stay. */
+export function translatePrompt(plan: Plan, language: "vi" | "en"): ChatMessage[] {
+  const lang = language === "vi" ? "Vietnamese" : "English";
+  const words = { title: plan.title, description: plan.description, hashtags: plan.hashtags, narration: plan.scenes.map((s) => s.narration) };
+  return [
+    {
+      role: "system",
+      content: `You translate short video scripts into natural, spoken ${lang}. Answer with one JSON object in the same shape as the input and nothing else; keep the number of narration lines.`,
+    },
+    { role: "user", content: JSON.stringify(words) },
+  ];
+}
+
+/** The plan with the translated words of a model's answer; the scenes' pictures and timing are kept. */
+export function parseTranslation(text: string, plan: Plan): Plan {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("the model answered no JSON object");
+  let o: Record<string, unknown>;
+  try {
+    o = JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>;
+  } catch {
+    throw new Error("the model's JSON is not valid");
+  }
+  const lines = Array.isArray(o.narration) ? o.narration : [];
+  if (lines.length !== plan.scenes.length || !lines.every((l) => typeof l === "string" && l.trim())) throw new Error("the translation does not have one line per scene");
+  const hashtags = (Array.isArray(o.hashtags) ? o.hashtags : plan.hashtags)
+    .flatMap((h) => (typeof h === "string" ? [h.replace(/^#+/, "").replace(/\s+/g, "").trim()] : []))
+    .filter(Boolean)
+    .slice(0, 10);
+  return {
+    title: typeof o.title === "string" && o.title.trim() ? o.title.trim().slice(0, 100) : plan.title,
+    description: typeof o.description === "string" ? o.description.trim() : plan.description,
+    hashtags,
+    scenes: plan.scenes.map((s, i) => ({ narration: String(lines[i]).trim(), visual: s.visual, kind: s.kind })),
+  };
+}

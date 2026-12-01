@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   Banner,
   Button,
@@ -10,6 +10,9 @@ import {
   EmptyState,
   Field,
   IconButton,
+  NODE_EDITOR,
+  NODE_EDITOR_MIME,
+  NodeEditor,
   Segmented,
   Select,
   Skeleton,
@@ -18,58 +21,86 @@ import {
   Switch,
   Textarea,
   type DataTableColumn,
+  type NodeEditorHandle,
+  type NodeEditorNode,
 } from "@xdev-asia/ui";
 import { ApiError, api, useLoad } from "../api";
 import { t, useLang, type StringKey } from "../i18n";
 import { useNotify } from "../notify";
 import { ui } from "../ui-labels";
+import {
+  NODE_ICON,
+  NODE_PORTS,
+  PALETTE,
+  TEMPLATES,
+  addNode,
+  badTimes,
+  canConnect,
+  connect,
+  graphBody,
+  moveNode,
+  removeEdge,
+  removeNode,
+  setConfig,
+  template,
+  validTimes,
+  type GNode,
+  type Graph,
+  type Issue,
+  type NodeType,
+  type TemplateId,
+} from "./workflow-graph";
 
 /**
- * Clip workflows: a named recipe the studio runs by hand or on a schedule (studio/src/workflows.ts). Each run takes
- * a topic, makes a clip with the workflow's settings, then posts it to its channels or waits for approval.
+ * Clip workflows: a graph of steps the owner draws (studio/src/graph.ts). The list shows each workflow and its last
+ * run; the editor is a canvas (drag steps from the palette, join an output to an input), the selected step's
+ * settings beside it, and the runs under it, each of which can be shown on the canvas step by step.
  */
 
 const BASE = "/studio/api";
-type Mode = "image" | "video" | "mixed";
 
-export interface WorkflowSettings {
-  language: "vi" | "en";
-  duration: number;
-  mode: Mode;
-  chat_model: string;
-  image_model: string;
-  video_model: string;
-  tts_model: string;
-  voice: string;
-  image_size: string;
-  instructions: string;
-}
-
-export interface Workflow {
+export interface WorkflowSummary {
   id: string;
   name: string;
   enabled: boolean;
-  settings: WorkflowSettings;
-  topics: string[];
-  topics_left: number;
-  topic_prompt: string;
   schedule: { times: string[]; days: number[]; tz: string };
-  review: boolean;
-  channels: string[];
-  publish_delay_min: number;
+  steps: number;
+  issues: number;
   next_run_at: number | null;
   last_run_at: number | null;
   last_error: string | null;
+  last_run: { id: string; status: RunStatus; topic: string | null; created_at: number } | null;
 }
 
-interface Run {
+export interface Workflow extends Omit<WorkflowSummary, "steps" | "issues" | "last_run"> {
+  graph: Graph;
+  issues: Issue[];
+}
+
+type RunStatus = "running" | "done" | "failed";
+type TaskStatus = "ready" | "running" | "waiting" | "done" | "failed" | "stopped";
+
+export interface RunTask {
   id: string;
-  topic: string;
-  title: string | null;
-  status: "queued" | "running" | "failed" | "done";
+  node_id: string;
+  node_type: NodeType;
+  status: TaskStatus;
+  port: string | null;
+  note: string | null;
+  error: string | null;
+  project_id: string | null;
+  wait_until: number | null;
+  created_at: number;
+}
+
+export interface Run {
+  id: string;
+  status: RunStatus;
+  topic: string | null;
   error: string | null;
   created_at: number;
-  publications: { channel_id: string; status: string; url: string | null }[];
+  updated_at: number;
+  tasks: RunTask[];
 }
 
 interface Channel {
@@ -78,106 +109,95 @@ interface Channel {
   name: string;
 }
 
-/** The editor's state: the workflow as typed, text where the API takes lists. */
-export interface WorkflowDraft {
-  name: string;
-  enabled: boolean;
-  settings: WorkflowSettings;
-  topicsText: string;
-  topic_prompt: string;
-  timesText: string;
-  days: number[];
-  tz: string;
-  review: boolean;
-  channels: string[];
-  publish_delay_min: string;
-}
-
-export const emptyDraft = (): WorkflowDraft => ({
-  name: "",
-  enabled: true,
-  settings: { language: "vi", duration: 30, mode: "image", chat_model: "", image_model: "", video_model: "", tts_model: "", voice: "alloy", image_size: "1024x1536", instructions: "" },
-  topicsText: "",
-  topic_prompt: "",
-  timesText: "",
-  days: [],
-  tz: "Asia/Ho_Chi_Minh",
-  review: true,
-  channels: [],
-  publish_delay_min: "0",
-});
-
-export const draftOf = (w: Workflow): WorkflowDraft => ({
-  name: w.name,
-  enabled: w.enabled,
-  settings: w.settings,
-  topicsText: w.topics.join("\n"),
-  topic_prompt: w.topic_prompt,
-  timesText: w.schedule.times.join(", "),
-  days: w.schedule.days,
-  tz: w.schedule.tz,
-  review: w.review,
-  channels: w.channels,
-  publish_delay_min: String(w.publish_delay_min),
-});
-
-const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
-export const timesOf = (text: string) =>
-  text
-    .split(/[,\s]+/)
-    .map((x) => x.trim())
-    .filter(Boolean)
-    .map((x) => (/^\d:\d\d$/.test(x) ? `0${x}` : x));
-
-/** What is wrong with a draft, per field (forms.md: a pure function). */
-export function validateWorkflow(d: WorkflowDraft): Partial<Record<string, StringKey>> {
-  const e: Partial<Record<string, StringKey>> = {};
-  if (!d.name.trim()) e.name = "wf.err.name";
-  if (!d.settings.chat_model) e.chat_model = "clips.err.model";
-  if (!d.settings.image_model) e.image_model = "clips.err.model";
-  if (d.settings.mode !== "image" && !d.settings.video_model) e.video_model = "clips.err.model";
-  if (!Number.isInteger(d.settings.duration) || d.settings.duration < 10 || d.settings.duration > 180) e.duration = "clips.err.duration";
-  if (timesOf(d.timesText).some((x) => !TIME.test(x))) e.times = "wf.err.times";
-  if (!d.review && d.channels.length === 0) e.channels = "wf.err.channels";
-  const delay = Number(d.publish_delay_min);
-  if (!Number.isInteger(delay) || delay < 0) e.delay = "wf.err.delay";
-  return e;
-}
-
-/** The body of POST or PUT /api/workflows. */
-export function workflowBody(d: WorkflowDraft): Record<string, unknown> {
-  return {
-    name: d.name.trim(),
-    enabled: d.enabled,
-    settings: { ...d.settings, video_model: d.settings.mode === "image" ? "" : d.settings.video_model },
-    topics: d.topicsText
-      .split("\n")
-      .map((x) => x.trim())
-      .filter(Boolean),
-    topic_prompt: d.topic_prompt.trim(),
-    schedule: { times: timesOf(d.timesText), days: d.days, tz: d.tz },
-    review: d.review,
-    channels: d.channels,
-    publish_delay_min: Number(d.publish_delay_min),
-  };
-}
-
 const errorText = (e: unknown) => (e instanceof ApiError ? (e.detail ?? (e.code && !/^\d+$/.test(e.code) ? e.code : t("error.generic"))) : t("error.generic"));
 const when = (ms: number | null, lang: string) => (ms ? new Date(ms).toLocaleString(lang === "vi" ? "vi-VN" : "en-US", { dateStyle: "short", timeStyle: "short" }) : "—");
 const DAY_KEYS: StringKey[] = ["wf.day.0", "wf.day.1", "wf.day.2", "wf.day.3", "wf.day.4", "wf.day.5", "wf.day.6"];
+const RUN_TONE: Record<RunStatus, "ok" | "danger" | "accent"> = { done: "ok", failed: "danger", running: "accent" };
 
 /** "08:00, 20:30 · Mon, Wed" or "By hand". */
-export function scheduleText(w: Pick<Workflow, "schedule">): string {
-  if (!w.schedule.times.length) return t("wf.byHand");
-  const days = w.schedule.days.length ? ` · ${w.schedule.days.map((d) => t(DAY_KEYS[d]!)).join(", ")}` : "";
-  return `${w.schedule.times.join(", ")}${days}`;
+export function scheduleText(s: { times: string[]; days: number[] }): string {
+  if (!s.times.length) return t("wf.byHand");
+  const days = s.days.length ? ` · ${s.days.map((d) => t(DAY_KEYS[d]!)).join(", ")}` : "";
+  return `${s.times.join(", ")}${days}`;
 }
 
-/** The list: each workflow with its schedule, topics left, where it posts, its next run; run now, on and off. */
+export const nodeName = (type: NodeType) => t(`wf.node.${type}` as StringKey);
+
+/** The second line of a step on the canvas: what it is set to, in a few words. */
+export function nodeDetail(n: GNode, channels: Channel[]): string {
+  const c = n.config;
+  const s = (k: string) => String(c[k] ?? "");
+  switch (n.type) {
+    case "trigger":
+      return scheduleText({ times: (c.times as string[]) ?? [], days: (c.days as number[]) ?? [] });
+    case "topic": {
+      const left = ((c.topics as string[]) ?? []).length;
+      return left ? t("wf.topicsLeft", { n: String(left) }) : s("prompt") ? t("wf.topicsAi") : t("wf.detail.none");
+    }
+    case "script":
+      return [s("chat_model") || t("wf.detail.noModel"), `${s("duration")}s`, s("language").toUpperCase()].join(" · ");
+    case "translate":
+      return t(s("language") === "en" ? "wf.lang.en" : "wf.lang.vi");
+    case "scenes":
+      return s("image_model") || t("wf.detail.noModel");
+    case "voice":
+      return s("tts_model") ? `${s("tts_model")} · ${s("voice")}` : t("wf.detail.noModel");
+    case "render":
+      return t("wf.detail.render");
+    case "ai":
+      return `{{${s("var")}}} · ${s("chat_model") || t("wf.detail.noModel")}`;
+    case "http":
+      try {
+        return `${s("method")} ${new URL(s("url")).host}`;
+      } catch {
+        return t("wf.detail.noUrl");
+      }
+    case "condition":
+      return `${s("field") === "var" ? s("var") : t(`wf.field.${s("field")}` as StringKey)} ${t(`wf.op.${s("op")}` as StringKey)} ${s("value")}`;
+    case "delay":
+      return t("wf.detail.minutes", { n: s("minutes") });
+    case "review":
+      return t("wf.detail.review");
+    case "post":
+      return channels.find((x) => x.id === s("channel_id"))?.name ?? t("wf.detail.noChannel");
+  }
+}
+
+const TASK_STATE: Record<TaskStatus, NodeEditorNode["state"]> = { ready: "running", running: "running", waiting: "waiting", done: "done", stopped: "done", failed: "failed" };
+
+/** The canvas's nodes: the graph's steps, with a run's state on them when one is shown. */
+export function editorNodes(g: Graph, issues: Issue[], channels: Channel[], run: Run | null): NodeEditorNode[] {
+  const tasks = new Map(run?.tasks.map((x) => [x.node_id, x]) ?? []);
+  return g.nodes.map((n) => {
+    const task = tasks.get(n.id);
+    const problems = issues.filter((i) => i.node === n.id);
+    const detail = task
+      ? `${t(`wf.task.${task.status}` as StringKey)}${task.error ? `: ${task.error}` : task.note ? `: ${task.note}` : ""}`
+      : problems.length
+        ? problems[0]!.message
+        : nodeDetail(n, channels);
+    return {
+      id: n.id,
+      x: n.x,
+      y: n.y,
+      title: nodeName(n.type),
+      detail,
+      icon: NODE_ICON[n.type],
+      inputs: NODE_PORTS[n.type].inputs.map((id) => ({ id })),
+      outputs: NODE_PORTS[n.type].outputs.map((id) => ({ id, label: n.type === "condition" ? t(id === "yes" ? "wf.port.yes" : "wf.port.no") : undefined })),
+      state: run ? (task ? TASK_STATE[task.status] : "idle") : undefined,
+      invalid: !run && problems.length > 0,
+    };
+  });
+}
+
+// ---- the list
+
+/** The list: each workflow with its schedule, its steps, what stops it, its last and next run; run now, on and off. */
 export function WorkflowsPanel({ connected }: { connected: boolean }) {
   const [lang] = useLang();
   const notify = useNotify();
-  const [list, reload] = useLoad<{ workflows: Workflow[] }>(`${BASE}/workflows`);
+  const [list, reload] = useLoad<{ workflows: WorkflowSummary[] }>(`${BASE}/workflows`);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -193,18 +213,32 @@ export function WorkflowsPanel({ connected }: { connected: boolean }) {
       reload();
     }
   }
-  const runNow = (w: Workflow) =>
+  const runNow = (w: WorkflowSummary) =>
     act(w.id, async () => {
       await api(`${BASE}/workflows/${w.id}/run`, { body: {} });
       notify(t("wf.started", { name: w.name }));
     });
-  const toggle = (w: Workflow) => act(w.id, () => api(`${BASE}/workflows/${w.id}`, { method: "PUT", body: workflowBody({ ...draftOf(w), enabled: !w.enabled }) }).then(() => undefined));
+  const toggle = (w: WorkflowSummary) =>
+    act(w.id, async () => {
+      const { workflow } = await api<{ workflow: Workflow }>(`${BASE}/workflows/${w.id}`);
+      await api(`${BASE}/workflows/${w.id}`, { method: "PUT", body: { name: workflow.name, enabled: !w.enabled, graph: graphBody(workflow.graph) } });
+    });
 
-  const columns: DataTableColumn<Workflow>[] = [
+  const columns: DataTableColumn<WorkflowSummary>[] = [
     { key: "name", header: t("wf.name"), cell: (w) => <a href={`#/clips/workflows/${w.id}`}>{w.name}</a> },
-    { key: "schedule", header: t("wf.schedule"), cell: (w) => scheduleText(w) },
-    { key: "topics", header: t("wf.topics"), hideNarrow: true, cell: (w) => (w.topics_left ? t("wf.topicsLeft", { n: String(w.topics_left) }) : w.topic_prompt ? t("wf.topicsAi") : t("wf.topicsNone")) },
-    { key: "post", header: t("wf.post"), hideNarrow: true, cell: (w) => (w.review ? t("wf.postReview", { n: String(w.channels.length) }) : t("wf.postAuto", { n: String(w.channels.length) })) },
+    { key: "schedule", header: t("wf.schedule"), cell: (w) => scheduleText(w.schedule) },
+    {
+      key: "steps",
+      header: t("wf.steps"),
+      hideNarrow: true,
+      cell: (w) => (w.issues ? <StatusDot tone="warn" label={t("wf.issuesCount", { n: String(w.issues) })} /> : t("wf.stepsCount", { n: String(w.steps) })),
+    },
+    {
+      key: "last",
+      header: t("wf.lastRun"),
+      hideNarrow: true,
+      cell: (w) => (w.last_run ? <StatusDot tone={RUN_TONE[w.last_run.status]} label={`${t(`wf.run.${w.last_run.status}` as StringKey)} · ${w.last_run.topic ?? "—"}`} /> : t("wf.noRuns")),
+    },
     {
       key: "next",
       header: t("wf.next"),
@@ -218,7 +252,7 @@ export function WorkflowsPanel({ connected }: { connected: boolean }) {
       cell: (w) => (
         <span className="clips-row-actions">
           <Switch aria-label={t("wf.enabled", { name: w.name })} checked={w.enabled} disabled={busy !== null} onChange={() => void toggle(w)} />
-          <IconButton icon="play" label={t("wf.runNow", { name: w.name })} disabled={busy !== null || !connected} onClick={() => void runNow(w)} />
+          <IconButton icon="play" label={t("wf.runNow", { name: w.name })} disabled={busy !== null || !connected || w.issues > 0} onClick={() => void runNow(w)} />
         </span>
       ),
     },
@@ -247,7 +281,7 @@ export function WorkflowsPanel({ connected }: { connected: boolean }) {
             rowKey={(w) => w.id}
             rowLabel={(w) => w.name}
             labels={ui(lang).dataTable}
-            empty={<EmptyState size="inline" icon="play" title={t("wf.empty")} hint={t("wf.emptyHint")} />}
+            empty={<EmptyState size="inline" icon="workflow" title={t("wf.empty")} hint={t("wf.emptyHint")} />}
           />
         )}
       </Stack>
@@ -255,110 +289,167 @@ export function WorkflowsPanel({ connected }: { connected: boolean }) {
   );
 }
 
-const IMAGE_SIZES = ["1024x1536", "1024x1792", "768x1344", "1024x1024"];
+// ---- the editor
 
 /** `#/clips/workflows/new` or `#/clips/workflows/<id>`: the editor, with the workflow loaded when it exists. */
 export function WorkflowEditor({ id }: { id: string | null }) {
-  return id ? <LoadedEditor id={id} /> : <Editor id={null} initial={emptyDraft()} initialRuns={[]} />;
+  return id ? <LoadedEditor id={id} /> : <Editor id={null} initial={{ name: "", enabled: true, graph: template("review"), issues: [] }} initialRuns={[]} />;
 }
 
 function LoadedEditor({ id }: { id: string }) {
   const [loaded] = useLoad<{ workflow: Workflow; runs: Run[] }>(`${BASE}/workflows/${encodeURIComponent(id)}`);
   if (loaded.status === "loading") return <Skeleton lines={6} announce labels={{ loading: t("loading") }} />;
   if (loaded.status === "error") return <Banner tone="danger" title={t("wf.notFound")} />;
-  return <Editor key={id} id={id} initial={draftOf(loaded.data.workflow)} initialRuns={loaded.data.runs} />;
+  const w = loaded.data.workflow;
+  return <Editor key={id} id={id} initial={{ name: w.name, enabled: w.enabled, graph: w.graph, issues: w.issues }} initialRuns={loaded.data.runs} />;
 }
 
-/** One workflow, step by step: what starts it, the script, the scenes, the voice, where it posts; then its runs. */
-function Editor({ id, initial, initialRuns }: { id: string | null; initial: WorkflowDraft; initialRuns: Run[] }) {
+interface Draft {
+  name: string;
+  enabled: boolean;
+  graph: Graph;
+  issues: Issue[];
+}
+
+function Editor({ id, initial, initialRuns }: { id: string | null; initial: Draft; initialRuns: Run[] }) {
   const [lang] = useLang();
   const notify = useNotify();
   const [models] = useLoad<{ models: string[]; error?: string }>(`${BASE}/models`);
-  const [channels] = useLoad<{ channels: Channel[] }>(`${BASE}/channels`);
-  const [draft, setDraft] = useState<WorkflowDraft>(initial);
-  const [errors, setErrors] = useState<Partial<Record<string, StringKey>>>({});
-  const [tried, setTried] = useState(false);
+  const [channelsLoad] = useLoad<{ channels: Channel[] }>(`${BASE}/channels`);
+  const channels = channelsLoad.status === "ready" ? channelsLoad.data.channels : [];
+  const [name, setName] = useState(initial.name);
+  const [enabled, setEnabled] = useState(initial.enabled);
+  const [graph, setGraph] = useState<Graph>(initial.graph);
+  const [issues, setIssues] = useState<Issue[]>(initial.issues);
+  const [shapeError, setShapeError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [nameError, setNameError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [runs, setRuns] = useState<Run[]>(initialRuns);
+  const [shown, setShown] = useState<string | null>(null);
+  const [start, setStart] = useState<TemplateId>("review");
+  const canvas = useRef<NodeEditorHandle>(null);
+  const run = runs.find((r) => r.id === shown) ?? null;
 
-  const set = (patch: Partial<WorkflowDraft>) => {
-    const next = { ...draft, ...patch };
-    setDraft(next);
-    if (tried) setErrors(validateWorkflow(next));
+  const edit = (g: Graph) => {
+    setGraph(g);
+    setDirty(true);
   };
-  const setS = <K extends keyof WorkflowSettings>(k: K, v: WorkflowSettings[K]) => set({ settings: { ...draft.settings, [k]: v } });
-  const options = models.status === "ready" ? models.data.models.map((m) => ({ value: m, label: m })) : [];
-  const modelBox = (k: "chat_model" | "image_model" | "video_model" | "tts_model", label: StringKey, optional = false) => (
-    <div>
-      <Combobox
-        label={t(label) + (optional ? ` (${t("clips.optional")})` : "")}
-        options={options}
-        value={draft.settings[k] || null}
-        onChange={(v) => setS(k, v ?? "")}
-        onCreate={(text) => setS(k, text.trim())}
-        invalid={!!errors[k]}
-        aria-describedby={errors[k] ? `wf-${k}-err` : undefined}
-        labels={ui(lang).combobox}
-      />
-      {errors[k] && (
-        <small id={`wf-${k}-err`} className="clips-field-error" role="alert">
-          {t(errors[k]!)}
-        </small>
-      )}
-    </div>
-  );
+
+  // The studio says what stops the graph from running, as it is drawn.
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(() => {
+      api<{ issues: Issue[] }>(`${BASE}/workflows/check`, { body: { graph: graphBody(graph) } }).then(
+        (r) => live && (setIssues(r.issues), setShapeError(null)),
+        (e) => live && setShapeError(errorText(e)),
+      );
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [graph]);
+
+  // A run that is shown and still going is looked at again every few seconds.
+  useEffect(() => {
+    if (!run || run.status !== "running") return;
+    const timer = setInterval(() => {
+      api<{ run: Run }>(`${BASE}/runs/${run.id}`).then(
+        (r) => setRuns((all) => all.map((x) => (x.id === r.run.id ? r.run : x))),
+        () => {},
+      );
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [run?.id, run?.status]);
+
+  const nodes = useMemo(() => editorNodes(graph, issues, channels, run), [graph, issues, channels, run]);
+  const node = graph.nodes.find((n) => n.id === selected) ?? null;
+  const edge = graph.edges.find((e) => e.id === selected) ?? null;
+
+  const add = (type: NodeType, at?: { x: number; y: number }) => {
+    // A palette button puts the step's middle at the middle of the view; a drop puts its corner under the pointer.
+    const mid = canvas.current?.center();
+    const r = addNode(graph, type, at ?? (mid ? { x: mid.x - NODE_EDITOR.w / 2, y: mid.y - NODE_EDITOR.head / 2 } : { x: 0, y: 0 }));
+    edit(r.graph);
+    setSelected(r.id);
+  };
 
   async function save() {
-    setTried(true);
-    const e = validateWorkflow(draft);
-    setErrors(e);
-    if (Object.keys(e).length) return;
+    if (!name.trim()) {
+      setNameError(true);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ workflow: Workflow }>(id ? `${BASE}/workflows/${id}` : `${BASE}/workflows`, { method: id ? "PUT" : "POST", body: workflowBody(draft) });
+      const r = await api<{ workflow: Workflow }>(id ? `${BASE}/workflows/${id}` : `${BASE}/workflows`, { method: id ? "PUT" : "POST", body: { name: name.trim(), enabled, graph: graphBody(graph) } });
       notify(t("wf.saved", { name: r.workflow.name }));
+      setGraph(r.workflow.graph);
+      setIssues(r.workflow.issues);
+      setDirty(false);
       if (!id) window.location.hash = `#/clips/workflows/${r.workflow.id}`;
-    } catch (err) {
-      setError(errorText(err));
+    } catch (e) {
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }
 
-  async function approve(run: Run) {
+  async function runNow() {
+    setBusy(true);
+    setError(null);
     try {
-      const r = await api<{ publications: number }>(`${BASE}/projects/${run.id}/approve`, { body: {} });
-      notify(t("wf.approved", { n: String(r.publications) }));
-      setRuns(runs.map((x) => (x.id === run.id ? { ...x, publications: x.publications.length ? x.publications : [{ channel_id: "", status: "pending", url: null }] } : x)));
+      const r = await api<{ run: Run }>(`${BASE}/workflows/${id}/run`, { body: {} });
+      notify(t("wf.started", { name }));
+      setRuns([r.run, ...runs]);
+      setShown(r.run.id);
+      setSelected(null);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verdict(task: RunTask, v: "approve" | "reject") {
+    if (!run) return;
+    try {
+      const r = await api<{ run: Run }>(`${BASE}/runs/${run.id}/tasks/${task.id}/${v}`, { body: {} });
+      setRuns(runs.map((x) => (x.id === r.run.id ? r.run : x)));
+      notify(t(v === "approve" ? "wf.approvedStep" : "wf.rejectedStep"));
     } catch (e) {
       setError(errorText(e));
     }
   }
 
-  const runColumns: DataTableColumn<Run>[] = [
-    { key: "topic", header: t("wf.run.topic"), cell: (r) => <a href={`#/clips/${r.id}`}>{r.title ?? r.topic}</a> },
-    { key: "status", header: t("wf.run.status"), cell: (r) => <StatusDot tone={r.status === "done" ? "ok" : r.status === "failed" ? "danger" : "accent"} label={t(`clips.status.${r.status}` as StringKey)} /> },
-    {
-      key: "posts",
-      header: t("wf.run.posts"),
-      cell: (r) =>
-        r.publications.length ? (
-          r.publications.map((p) => p.status).join(", ")
-        ) : r.status === "done" && draft.review ? (
-          <Button size="sm" onClick={() => void approve(r)}>
-            {t("wf.approve")}
-          </Button>
-        ) : (
-          "—"
-        ),
-    },
-    { key: "when", header: t("clips.col.created"), width: "min", hideNarrow: true, cell: (r) => when(r.created_at, lang) },
-  ];
+  const onDrop = (payload: string, at: { x: number; y: number }) => {
+    if (payload in NODE_PORTS) add(payload as NodeType, at);
+  };
+  const onDragStart = (type: NodeType) => (e: DragEvent) => {
+    e.dataTransfer.setData(NODE_EDITOR_MIME, type);
+    e.dataTransfer.effectAllowed = "copy";
+  };
 
-  const step = (n: number, title: StringKey) => `${n}. ${t(title)}`;
+  const runColumns: DataTableColumn<Run>[] = [
+    { key: "topic", header: t("wf.run.topic"), cell: (r) => r.topic ?? "—" },
+    { key: "status", header: t("wf.run.status"), cell: (r) => <StatusDot tone={RUN_TONE[r.status]} label={r.error ? `${t(`wf.run.${r.status}` as StringKey)}: ${r.error}` : t(`wf.run.${r.status}` as StringKey)} /> },
+    { key: "when", header: t("clips.col.created"), hideNarrow: true, cell: (r) => when(r.created_at, lang) },
+    {
+      key: "show",
+      header: "",
+      width: "min",
+      sticky: "end",
+      cell: (r) => (
+        <Button size="sm" disabled={r.id === shown} onClick={() => (setShown(r.id), setSelected(null))}>
+          {t("wf.showRun")}
+        </Button>
+      ),
+    },
+  ];
 
   return (
     <Stack gap={4}>
@@ -367,113 +458,137 @@ function Editor({ id, initial, initialRuns }: { id: string | null; initial: Work
       </a>
       {error && <Banner tone="danger" title={error} />}
       {models.status === "ready" && models.data.error && <Banner tone="warn" title={t("clips.modelsError")}>{models.data.error}</Banner>}
-      <Card title={id ? draft.name || t("wf.title") : t("wf.new")} headingLevel={2} subtitle={t("wf.flow")}>
-        <Stack gap={3}>
-          <Field label={t("wf.name")} value={draft.name} error={errors.name ? t(errors.name) : undefined} labels={ui(lang).field} onChange={(e) => set({ name: e.target.value })} />
-          <Switch label={t("wf.enabledLabel")} checked={draft.enabled} onChange={() => set({ enabled: !draft.enabled })} />
-        </Stack>
-      </Card>
 
-      <Card title={step(1, "wf.step.trigger")} subtitle={t("wf.step.triggerHint")} headingLevel={3}>
-        <Stack gap={3}>
-          <Field label={t("wf.times")} hint={t("wf.timesHint")} placeholder="08:00, 20:30" value={draft.timesText} error={errors.times ? t(errors.times) : undefined} labels={ui(lang).field} onChange={(e) => set({ timesText: e.target.value })} />
-          <fieldset className="wf-days">
-            <legend>{t("wf.days")}</legend>
-            {DAY_KEYS.map((k, d) => (
-              <Checkbox key={k} label={t(k)} checked={draft.days.includes(d)} onChange={() => set({ days: draft.days.includes(d) ? draft.days.filter((x) => x !== d) : [...draft.days, d].sort() })} />
-            ))}
-          </fieldset>
-          <Field label={t("wf.tz")} value={draft.tz} labels={ui(lang).field} onChange={(e) => set({ tz: e.target.value })} />
-          <Textarea label={t("wf.topicsList")} hint={t("wf.topicsListHint")} rows={4} value={draft.topicsText} onChange={(e) => set({ topicsText: e.target.value })} />
-          <Textarea label={t("wf.topicPrompt")} hint={t("wf.topicPromptHint")} rows={2} value={draft.topic_prompt} onChange={(e) => set({ topic_prompt: e.target.value })} />
-        </Stack>
-      </Card>
-
-      <Card title={step(2, "wf.step.script")} subtitle={t("wf.step.scriptHint")} headingLevel={3}>
-        <Stack gap={3}>
-          {modelBox("chat_model", "clips.chatModel")}
-          <div className="clips-row">
-            <Select label={t("clips.language")} value={draft.settings.language} onChange={(e) => setS("language", e.target.value as "vi" | "en")} options={[{ value: "vi", label: "Tiếng Việt" }, { value: "en", label: "English" }]} />
-            <Field
-              label={t("clips.duration")}
-              type="number"
-              min={10}
-              max={180}
-              value={String(draft.settings.duration)}
-              error={errors.duration ? t(errors.duration) : undefined}
-              labels={ui(lang).field}
-              onChange={(e) => setS("duration", Number(e.target.value))}
-            />
-          </div>
-          <Textarea label={t("wf.instructions")} hint={t("wf.instructionsHint")} rows={3} value={draft.settings.instructions} onChange={(e) => setS("instructions", e.target.value)} />
-        </Stack>
-      </Card>
-
-      <Card title={step(3, "wf.step.scenes")} subtitle={t("wf.step.scenesHint")} headingLevel={3}>
-        <Stack gap={3}>
-          <Segmented
-            label={t("clips.mode")}
-            value={draft.settings.mode}
-            onChange={(v) => setS("mode", v as Mode)}
-            options={(["image", "mixed", "video"] as const).map((m) => ({ value: m, label: t(`clips.mode.${m}` as StringKey) }))}
+      <Card
+        title={id ? name || t("wf.title") : t("wf.new")}
+        subtitle={t("wf.flow")}
+        headingLevel={2}
+        actions={
+          <span className="clips-row-actions">
+            {id && (
+              <Button icon="play" disabled={busy || dirty || issues.length > 0 || !!shapeError} onClick={() => void runNow()}>
+                {t("wf.run")}
+              </Button>
+            )}
+            <Button variant="primary" disabled={busy || (!!id && !dirty)} onClick={() => void save()}>
+              {t("common.save")}
+            </Button>
+          </span>
+        }
+      >
+        <div className="wf-head">
+          <Field
+            label={t("wf.name")}
+            value={name}
+            error={nameError && !name.trim() ? t("wf.err.name") : undefined}
+            labels={ui(lang).field}
+            onChange={(e) => (setName(e.target.value), setDirty(true))}
           />
-          {modelBox("image_model", "clips.imageModel")}
-          {draft.settings.mode !== "image" && modelBox("video_model", "clips.videoModel")}
-          <Select label={t("clips.imageSize")} value={draft.settings.image_size} onChange={(e) => setS("image_size", e.target.value)} options={IMAGE_SIZES.map((s) => ({ value: s, label: s }))} />
-        </Stack>
-      </Card>
-
-      <Card title={step(4, "wf.step.voice")} subtitle={t("wf.step.voiceHint")} headingLevel={3}>
-        <div className="clips-row">
-          {modelBox("tts_model", "clips.ttsModel", true)}
-          <Field label={t("clips.voice")} value={draft.settings.voice} labels={ui(lang).field} onChange={(e) => setS("voice", e.target.value)} />
+          <Switch label={t("wf.enabledLabel")} checked={enabled} onChange={() => (setEnabled(!enabled), setDirty(true))} />
+          {!id && (
+            <Select
+              label={t("wf.template")}
+              value={start}
+              onChange={(e) => (setStart(e.target.value as TemplateId), edit(template(e.target.value as TemplateId)), setSelected(null))}
+              options={TEMPLATES.map((x) => ({ value: x, label: t(`wf.template.${x}` as StringKey) }))}
+            />
+          )}
         </div>
       </Card>
 
-      <Card title={step(5, "wf.step.post")} subtitle={t("wf.step.postHint")} headingLevel={3}>
-        <Stack gap={3}>
-          <Switch label={t("wf.review")} checked={draft.review} onChange={() => set({ review: !draft.review })} />
-          <fieldset className="wf-channels">
-            <legend>{t("wf.channels")}</legend>
-            {channels.status === "ready" && channels.data.channels.length === 0 && <p className="muted">{t("wf.noChannels")}</p>}
-            {channels.status === "ready" &&
-              channels.data.channels.map((c) => (
-                <Checkbox
-                  key={c.id}
-                  label={`${c.name} (${c.kind})`}
-                  checked={draft.channels.includes(c.id)}
-                  onChange={() => set({ channels: draft.channels.includes(c.id) ? draft.channels.filter((x) => x !== c.id) : [...draft.channels, c.id] })}
-                />
-              ))}
-            {errors.channels && (
-              <small className="clips-field-error" role="alert">
-                {t(errors.channels)}
-              </small>
-            )}
-          </fieldset>
-          {!draft.review && (
-            <Field
-              label={t("wf.delay")}
-              type="number"
-              min={0}
-              value={draft.publish_delay_min}
-              error={errors.delay ? t(errors.delay) : undefined}
-              labels={ui(lang).field}
-              onChange={(e) => set({ publish_delay_min: e.target.value })}
-            />
-          )}
-        </Stack>
-      </Card>
+      {shapeError && <Banner tone="danger" title={shapeError} />}
+      {!run && issues.length > 0 && (
+        <Banner tone="warn" title={t("wf.issuesTitle", { n: String(issues.length) })}>
+          <ul className="wf-issues">
+            {issues.map((i, k) => {
+              const at = graph.nodes.find((n) => n.id === i.node);
+              return (
+                <li key={k}>
+                  {at && (
+                    <Button size="sm" variant="ghost" onClick={() => setSelected(at.id)}>
+                      {nodeName(at.type)} ({at.id})
+                    </Button>
+                  )}{" "}
+                  {i.message}
+                </li>
+              );
+            })}
+          </ul>
+        </Banner>
+      )}
+      {run && (
+        <Banner
+          tone={run.status === "failed" ? "danger" : "info"}
+          title={t("wf.showing", { topic: run.topic ?? "—", status: t(`wf.run.${run.status}` as StringKey) })}
+          action={<Button onClick={() => (setShown(null), setSelected(null))}>{t("wf.backToEdit")}</Button>}
+        />
+      )}
 
-      <div className="clips-row-actions">
-        <Button variant="primary" disabled={busy} onClick={() => void save()}>
-          {t("common.save")}
-        </Button>
-        {id && (
-          <Button variant="danger" disabled={busy} onClick={() => setRemoving(true)}>
-            {t("wf.delete")}
-          </Button>
+      <div className="wf-layout">
+        {!run && (
+          <nav className="wf-palette" aria-label={t("wf.palette")}>
+            <p className="muted">{t("wf.paletteHint")}</p>
+            {PALETTE.map((g) => (
+              <section key={g.group}>
+                <h3>{t(g.group)}</h3>
+                <ul>
+                  {g.types.map((type) => (
+                    <li key={type} draggable onDragStart={onDragStart(type)}>
+                      <Button size="sm" icon={NODE_ICON[type]} disabled={type === "trigger" && graph.nodes.some((n) => n.type === "trigger")} onClick={() => add(type)}>
+                        {nodeName(type)}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </nav>
         )}
+        <div className="wf-canvas">
+          <NodeEditor
+            ref={canvas}
+            label={t("wf.canvas")}
+            labels={ui(lang).nodeEditor}
+            nodes={nodes}
+            edges={graph.edges}
+            selected={selected}
+            readOnly={!!run}
+            onSelect={setSelected}
+            onMove={(nid, x, y) => edit(moveNode(graph, nid, x, y))}
+            onConnect={(c) => edit(connect(graph, c))}
+            canConnect={(c) => canConnect(graph, c)}
+            onDelete={(x) => {
+              edit(graph.nodes.some((n) => n.id === x) ? removeNode(graph, x) : removeEdge(graph, x));
+              setSelected(null);
+            }}
+            onDropItem={onDrop}
+          />
+        </div>
+        <aside className="wf-inspector" aria-label={t("wf.inspector")}>
+          {run ? (
+            <TaskPanel run={run} node={node} onVerdict={verdict} />
+          ) : node ? (
+            <NodePanel
+              key={node.id}
+              node={node}
+              issues={issues.filter((i) => i.node === node.id)}
+              models={models.status === "ready" ? models.data.models : []}
+              channels={channels}
+              onChange={(patch) => edit(setConfig(graph, node.id, patch))}
+              onDelete={() => (edit(removeNode(graph, node.id)), setSelected(null))}
+            />
+          ) : edge ? (
+            <Card title={t("wf.edge")} headingLevel={3}>
+              <Button variant="danger" icon="trash" onClick={() => (edit(removeEdge(graph, edge.id)), setSelected(null))}>
+                {t("wf.deleteEdge")}
+              </Button>
+            </Card>
+          ) : (
+            <Card title={t("wf.inspector")} headingLevel={3}>
+              <p className="muted">{t("wf.inspectorHint")}</p>
+            </Card>
+          )}
+        </aside>
       </div>
 
       {id && (
@@ -483,11 +598,19 @@ function Editor({ id, initial, initialRuns }: { id: string | null; initial: Work
             columns={runColumns}
             rows={runs}
             rowKey={(r) => r.id}
-            rowLabel={(r) => r.title ?? r.topic}
+            rowLabel={(r) => r.topic ?? r.id}
             labels={ui(lang).dataTable}
             empty={<EmptyState size="inline" icon="play" title={t("wf.noRuns")} />}
           />
         </Card>
+      )}
+
+      {id && (
+        <div>
+          <Button variant="danger" disabled={busy} onClick={() => setRemoving(true)}>
+            {t("wf.delete")}
+          </Button>
+        </div>
       )}
 
       {removing && id && (
@@ -495,7 +618,7 @@ function Editor({ id, initial, initialRuns }: { id: string | null; initial: Work
           modal
           alert
           tone="danger"
-          title={t("wf.deleteTitle", { name: draft.name })}
+          title={t("wf.deleteTitle", { name })}
           confirmLabel={t("wf.delete")}
           labels={ui(lang).dialog}
           busy={busy}
@@ -504,7 +627,7 @@ function Editor({ id, initial, initialRuns }: { id: string | null; initial: Work
             setBusy(true);
             try {
               await api(`${BASE}/workflows/${id}`, { method: "DELETE" });
-              notify(t("wf.deleted", { name: draft.name }));
+              notify(t("wf.deleted", { name }));
               window.location.hash = "#/clips/workflows";
             } catch (e) {
               setError(errorText(e));
@@ -518,5 +641,271 @@ function Editor({ id, initial, initialRuns }: { id: string | null; initial: Work
         </Dialog>
       )}
     </Stack>
+  );
+}
+
+// ---- the selected step
+
+const IMAGE_SIZES = ["1024x1536", "1024x1792", "768x1344", "1024x1024"];
+
+function NodePanel({
+  node,
+  issues,
+  models,
+  channels,
+  onChange,
+  onDelete,
+}: {
+  node: GNode;
+  issues: Issue[];
+  models: string[];
+  channels: Channel[];
+  onChange: (patch: Record<string, unknown>) => void;
+  onDelete: () => void;
+}) {
+  const [lang] = useLang();
+  const c = node.config;
+  const s = (k: string) => String(c[k] ?? "");
+  const options = models.map((m) => ({ value: m, label: m }));
+  const model = (k: string, label: StringKey, optional = false) => (
+    <Combobox
+      label={t(label) + (optional ? ` (${t("clips.optional")})` : "")}
+      options={options}
+      value={s(k) || null}
+      onChange={(v) => onChange({ [k]: v ?? "" })}
+      onCreate={(text) => onChange({ [k]: text.trim() })}
+      labels={ui(lang).combobox}
+    />
+  );
+  const text = (k: string, label: StringKey, hint?: StringKey, extra: Partial<Parameters<typeof Field>[0]> = {}) => (
+    <Field label={t(label)} hint={hint ? t(hint) : undefined} value={s(k)} labels={ui(lang).field} onChange={(e) => onChange({ [k]: e.target.value })} {...extra} />
+  );
+  const area = (k: string, label: StringKey, hint?: StringKey, rows = 3) => <Textarea label={t(label)} hint={hint ? t(hint) : undefined} rows={rows} value={s(k)} onChange={(e) => onChange({ [k]: e.target.value })} />;
+  const language = (k: string) => (
+    <Select label={t("clips.language")} value={s(k)} onChange={(e) => onChange({ [k]: e.target.value })} options={[{ value: "vi", label: t("wf.lang.vi") }, { value: "en", label: t("wf.lang.en") }]} />
+  );
+  // Times and topics are typed as text and kept as lists; the text stays as typed while it is edited.
+  const [timesText, setTimesText] = useState(((c.times as string[]) ?? []).join(", "));
+  const [topicsText, setTopicsText] = useState(((c.topics as string[]) ?? []).join("\n"));
+
+  let body;
+  switch (node.type) {
+    case "trigger":
+      body = (
+        <>
+          <Field
+            label={t("wf.times")}
+            hint={t("wf.timesHint")}
+            placeholder="08:00, 20:30"
+            value={timesText}
+            error={badTimes(timesText) ? t("wf.err.times") : undefined}
+            labels={ui(lang).field}
+            onChange={(e) => (setTimesText(e.target.value), onChange({ times: validTimes(e.target.value) }))}
+          />
+          <fieldset className="wf-days">
+            <legend>{t("wf.days")}</legend>
+            {DAY_KEYS.map((k, d) => {
+              const days = (c.days as number[]) ?? [];
+              return <Checkbox key={k} label={t(k)} checked={days.includes(d)} onChange={() => onChange({ days: days.includes(d) ? days.filter((x) => x !== d) : [...days, d].sort() })} />;
+            })}
+          </fieldset>
+          {text("tz", "wf.tz")}
+        </>
+      );
+      break;
+    case "topic":
+      body = (
+        <>
+          <Textarea
+            label={t("wf.topicsList")}
+            hint={t("wf.topicsListHint")}
+            rows={5}
+            value={topicsText}
+            onChange={(e) => (
+              setTopicsText(e.target.value),
+              onChange({
+                topics: e.target.value
+                  .split("\n")
+                  .map((x) => x.trim())
+                  .filter(Boolean),
+              })
+            )}
+          />
+          {area("prompt", "wf.topicPrompt", "wf.topicPromptHint", 2)}
+          {model("chat_model", "wf.topicModel")}
+        </>
+      );
+      break;
+    case "script":
+      body = (
+        <>
+          {model("chat_model", "clips.chatModel")}
+          <div className="clips-row">
+            {language("language")}
+            <Field label={t("clips.duration")} type="number" min={10} max={180} value={s("duration")} labels={ui(lang).field} onChange={(e) => onChange({ duration: Number(e.target.value) })} />
+          </div>
+          <Segmented
+            label={t("clips.mode")}
+            value={s("mode")}
+            onChange={(v) => onChange({ mode: v })}
+            options={(["image", "mixed", "video"] as const).map((m) => ({ value: m, label: t(`clips.mode.${m}` as StringKey) }))}
+          />
+          {area("instructions", "wf.instructions", "wf.instructionsHint")}
+        </>
+      );
+      break;
+    case "translate":
+      body = (
+        <>
+          {language("language")}
+          {model("chat_model", "wf.translateModel", true)}
+        </>
+      );
+      break;
+    case "scenes":
+      body = (
+        <>
+          {model("image_model", "clips.imageModel")}
+          {model("video_model", "clips.videoModel", true)}
+          <Select label={t("clips.imageSize")} value={s("image_size")} onChange={(e) => onChange({ image_size: e.target.value })} options={IMAGE_SIZES.map((x) => ({ value: x, label: x }))} />
+        </>
+      );
+      break;
+    case "voice":
+      body = (
+        <>
+          {model("tts_model", "clips.ttsModel")}
+          {text("voice", "clips.voice")}
+        </>
+      );
+      break;
+    case "ai":
+      body = (
+        <>
+          {model("chat_model", "wf.aiModel")}
+          {area("prompt", "wf.prompt", "wf.templateHint", 5)}
+          {text("var", "wf.var", "wf.varHint")}
+        </>
+      );
+      break;
+    case "http":
+      body = (
+        <>
+          {text("url", "wf.url", "wf.urlHint", { placeholder: "https://hooks.example.com/clip" })}
+          <Segmented label={t("wf.method")} value={s("method")} onChange={(v) => onChange({ method: v })} options={["POST", "GET"].map((m) => ({ value: m, label: m }))} />
+          {s("method") === "POST" && area("body", "wf.body", "wf.bodyHint", 4)}
+          <Field
+            label={t("wf.auth")}
+            hint={t(c.auth_set ? "wf.authSet" : "wf.authHint")}
+            type="password"
+            autoComplete="off"
+            value={typeof c.auth === "string" ? c.auth : ""}
+            labels={ui(lang).field}
+            onChange={(e) => onChange({ auth: e.target.value })}
+          />
+          {text("var", "wf.httpVar", "wf.httpVarHint")}
+        </>
+      );
+      break;
+    case "condition":
+      body = (
+        <>
+          <Select
+            label={t("wf.field")}
+            value={s("field")}
+            onChange={(e) => onChange({ field: e.target.value })}
+            options={["language", "weekday", "hour", "topic", "title", "var"].map((f) => ({ value: f, label: t(`wf.field.${f}` as StringKey) }))}
+          />
+          {s("field") === "var" && text("var", "wf.var")}
+          <Select
+            label={t("wf.op")}
+            value={s("op")}
+            onChange={(e) => onChange({ op: e.target.value })}
+            options={["eq", "neq", "contains", "not_contains", "gt", "lt"].map((o) => ({ value: o, label: t(`wf.op.${o}` as StringKey) }))}
+          />
+          {text("value", "wf.value", s("field") === "weekday" ? "wf.weekdayHint" : undefined)}
+        </>
+      );
+      break;
+    case "delay":
+      body = text("minutes", "wf.minutes", undefined, { type: "number", min: 1, onChange: (e) => onChange({ minutes: Number(e.target.value) }) });
+      break;
+    case "post":
+      body = (
+        <>
+          <Select
+            label={t("wf.channel")}
+            value={s("channel_id")}
+            onChange={(e) => onChange({ channel_id: e.target.value })}
+            options={[{ value: "", label: t("wf.pickChannel") }, ...channels.map((x) => ({ value: x.id, label: `${x.name} (${x.kind})` }))]}
+          />
+          {channels.length === 0 && <p className="muted">{t("wf.noChannels")}</p>}
+          {area("caption", "wf.caption", "wf.captionHint", 4)}
+        </>
+      );
+      break;
+    case "render":
+    case "review":
+      body = null;
+      break;
+  }
+
+  return (
+    <Card title={nodeName(node.type)} subtitle={t(`wf.about.${node.type}` as StringKey)} headingLevel={3}>
+      <Stack gap={3}>
+        {issues.map((i, k) => (
+          <Banner key={k} tone="warn" title={i.message} />
+        ))}
+        {body}
+        <div>
+          <Button variant="danger" icon="trash" onClick={onDelete}>
+            {t("wf.deleteStep")}
+          </Button>
+        </div>
+      </Stack>
+    </Card>
+  );
+}
+
+/** A shown run's step: what it did, its clip, and the review's two buttons. */
+function TaskPanel({ run, node, onVerdict }: { run: Run; node: GNode | null; onVerdict: (task: RunTask, v: "approve" | "reject") => void }) {
+  const [lang] = useLang();
+  const task = node ? run.tasks.find((x) => x.node_id === node.id) : null;
+  const waiting = run.tasks.filter((x) => x.node_type === "review" && x.status === "waiting");
+  if (!node || !task)
+    return (
+      <Card title={t("wf.runSteps")} headingLevel={3}>
+        <Stack gap={3}>
+          <p className="muted">{node ? t("wf.taskNotReached") : t("wf.taskHint")}</p>
+          {waiting.map((w) => (
+            <ReviewButtons key={w.id} task={w} onVerdict={onVerdict} />
+          ))}
+        </Stack>
+      </Card>
+    );
+  return (
+    <Card title={nodeName(node.type)} subtitle={t(`wf.task.${task.status}` as StringKey)} headingLevel={3}>
+      <Stack gap={3}>
+        {task.error && <Banner tone="danger" title={task.error} />}
+        {task.note && <p>{task.note}</p>}
+        {task.wait_until && <p className="muted">{t("wf.waitsUntil", { when: when(task.wait_until, lang) })}</p>}
+        {task.project_id && <a href={`#/clips/${task.project_id}`}>{t("wf.openClip")}</a>}
+        {task.node_type === "review" && task.status === "waiting" && <ReviewButtons task={task} onVerdict={onVerdict} />}
+      </Stack>
+    </Card>
+  );
+}
+
+function ReviewButtons({ task, onVerdict }: { task: RunTask; onVerdict: (task: RunTask, v: "approve" | "reject") => void }) {
+  return (
+    <div className="clips-row-actions">
+      {task.project_id && <a href={`#/clips/${task.project_id}`}>{t("wf.openClip")}</a>}
+      <Button variant="danger" onClick={() => onVerdict(task, "reject")}>
+        {t("wf.reject")}
+      </Button>
+      <Button icon="check" onClick={() => onVerdict(task, "approve")}>
+        {t("wf.approve")}
+      </Button>
+    </div>
   );
 }
