@@ -3,6 +3,7 @@
  * that runs no model. Endpoints and fields from each provider's API reference, checked 2026-11-30; none has been
  * called with a real key from here. A provider not here is shown from the limits its answers carried (quota.ts).
  */
+import { cloudflareKeyParts } from "./media-providers/common";
 import type { QuotaReport, QuotaWindow } from "./quota";
 
 type Fetch = (req: Request) => Promise<Response>;
@@ -92,6 +93,112 @@ const creditsAt =
   };
 
 const MONTH_S = 30 * 86400;
+
+/**
+ * Workers AI: neurons used since 00:00 UTC, from the GraphQL Analytics API, against the 10,000 a day every plan
+ * gets free (Workers Paid goes on past it, billed). Cloudflare's docs name the dataset (`aiInferenceAdaptive`); the
+ * query's field names are [Unverified] against them (taken from an open-source gateway that reads it the same way),
+ * so a query the API refuses is said as it is. The token needs Account Analytics Read besides Workers AI.
+ */
+const WORKERS_AI_FREE_NEURONS = 10_000;
+const WORKERS_AI_QUERY = `query WorkersAiDailyUsage($accountTag: string!, $since: Time!) {
+  viewer { accounts(filter: { accountTag: $accountTag }) { aiInferenceAdaptiveGroups(filter: { datetime_geq: $since }, limit: 100) { count sum { totalNeurons } } } }
+}`;
+
+async function workersAi(upstream: Fetch, key: string): Promise<QuotaReport> {
+  const parts = cloudflareKeyParts(key);
+  if (!parts) return failed(0, "the key is not ACCOUNT_ID:API_TOKEN");
+  const day = new Date();
+  day.setUTCHours(0, 0, 0, 0);
+  const since = day.toISOString();
+  const resetAt = Math.floor(day.getTime() / 1000) + 86400;
+  let res: Response;
+  try {
+    res = await upstream(
+      new Request("https://api.cloudflare.com/client/v4/graphql", {
+        method: "POST",
+        headers: { authorization: `Bearer ${parts.token}`, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ query: WORKERS_AI_QUERY, variables: { accountTag: parts.accountId, since } }),
+      }),
+    );
+  } catch {
+    return failed(502, "could not reach Cloudflare");
+  }
+  const noAnalytics = "Cloudflare: the token needs Account Analytics Read to show neurons used";
+  if (res.status === 401 || res.status === 403) {
+    await res.body?.cancel();
+    return failed(res.status, noAnalytics);
+  }
+  if (!res.ok) {
+    await res.body?.cancel();
+    return failed(res.status, `Cloudflare analytics answered ${res.status}`);
+  }
+  const j = (await res.json().catch(() => null)) as { data?: unknown; errors?: unknown } | null;
+  const errors = Array.isArray(j?.errors) ? j.errors.filter(isObj) : [];
+  if (errors.length) {
+    const msg = typeof errors[0]!.message === "string" ? errors[0]!.message : "";
+    return /authori[sz]|permission|forbidden|authenticat/i.test(msg) ? failed(403, noAnalytics) : failed(502, `Cloudflare analytics: ${msg.slice(0, 200) || "the query failed"}`);
+  }
+  const accounts = isObj(j?.data) && isObj(j.data.viewer) && Array.isArray(j.data.viewer.accounts) ? j.data.viewer.accounts : null;
+  const groups = accounts && isObj(accounts[0]) && Array.isArray(accounts[0].aiInferenceAdaptiveGroups) ? accounts[0].aiInferenceAdaptiveGroups.filter(isObj) : null;
+  if (!groups) return report({ message: "Cloudflare answered no Workers AI analytics for this account" });
+  const used = Math.round(groups.reduce((n, g) => n + (isObj(g.sum) ? (num(g.sum.totalNeurons) ?? 0) : 0), 0));
+  return report({ plan: "Workers AI", windows: [count("neurons", used, WORKERS_AI_FREE_NEURONS, resetAt, 86400)] });
+}
+
+/**
+ * MiniMax (platform.minimax.io Token Plan FAQ; MiniMax's own CLI, github.com/MiniMax-AI/cli). A pay-as-you-go key
+ * (`sk-api-...`) has a balance at `/account/query_balance`; any other key is a Token Plan key, whose 5-hour and weekly
+ * windows per model are at `/v1/token_plan/remains`. MiniMax's CLI says the `*_usage_count` fields are remaining
+ * counts in older answers and used counts in newer ones, so the `*_remaining_percent` they come with is trusted first;
+ * with none, the count is read as remaining, as the CLI does. Times are milliseconds. The currency of the balance is
+ * not named in the answer [Inference: USD on api.minimax.io, CNY on api.minimaxi.com].
+ */
+const minimax =
+  (host: string, currency: string) =>
+  async (upstream: Fetch, key: string): Promise<QuotaReport> => {
+    const name = "MiniMax";
+    const auth = { ...bearer(key), "content-type": "application/json" };
+    const statusOf = (j: Json): QuotaReport | null => {
+      const b = isObj(j.base_resp) ? j.base_resp : {};
+      const code = num(b.status_code) ?? 0;
+      if (code === 0) return null;
+      const msg = typeof b.status_msg === "string" && b.status_msg ? b.status_msg.slice(0, 200) : `error ${code}`;
+      return failed(code === 1004 ? 401 : 502, `${name}: ${msg}`);
+    };
+    if (key.startsWith("sk-api-")) {
+      const j = await getJson(upstream, name, `https://${host}/account/query_balance`, auth);
+      if (isReport(j)) return j;
+      const bad = statusOf(j);
+      if (bad) return bad;
+      const left = num(j.available_amount);
+      return left === null ? report({ message: `${name} answered no balance` }) : report({ plan: "Pay as you go", tier: "paid", windows: [balance(`Balance (${currency})`, left, currency)], limit_reached: left <= 0 });
+    }
+    const j = await getJson(upstream, name, `https://${host}/v1/token_plan/remains`, auth);
+    if (isReport(j)) return j;
+    const bad = statusOf(j);
+    if (bad) return bad;
+    const windows: QuotaWindow[] = [];
+    for (const m of (Array.isArray(j.model_remains) ? j.model_remains : []).filter(isObj)) {
+      const model = typeof m.model_name === "string" && m.model_name ? m.model_name : "model";
+      for (const [label, prefix, start, end] of [
+        ["5 hours", "current_interval", "start_time", "end_time"],
+        ["Weekly", "current_weekly", "weekly_start_time", "weekly_end_time"],
+      ] as const) {
+        const total = num(m[`${prefix}_total_count`]);
+        // 3: unlimited; a total of 0 is a window the plan does not have.
+        if (total === null || total <= 0 || num(m[`${prefix}_status`]) === 3) continue;
+        const pct = num(m[`${prefix}_remaining_percent`]);
+        const countField = num(m[`${prefix}_usage_count`]) ?? 0;
+        const left = pct !== null ? (total * clamp(pct)) / 100 : countField;
+        const used = Math.max(0, Math.round(total - left));
+        const s0 = seconds(m[start]);
+        const e0 = seconds(m[end]);
+        windows.push({ ...count(`${model} · ${label}`, used, total, e0, s0 !== null && e0 !== null && e0 > s0 ? e0 - s0 : null), ...(num(m[`${prefix}_status`]) === 2 ? { remaining_percent: 0 } : {}) });
+      }
+    }
+    return report({ plan: "Token Plan", tier: "paid", windows, limit_reached: windows.some((w) => w.remaining_percent <= 0), message: windows.length ? null : `${name} answered no limited window for this key` });
+  };
 
 export const BALANCE_READERS: Record<string, (upstream: Fetch, key: string) => Promise<QuotaReport>> = {
   async elevenlabs(upstream, key) {
@@ -186,6 +293,10 @@ export const BALANCE_READERS: Record<string, (upstream: Fetch, key: string) => P
     const windows = limit !== null && used !== null && limit > 0 ? [count("Requests", used, limit, seconds(s?.renewsAt), null)] : [];
     return report({ plan: s ? "Subscription" : null, windows, limit_reached: windows.some((w) => w.remaining_percent <= 0), message: windows.length ? null : "Synthetic answered no subscription" });
   },
+
+  "workers-ai": workersAi,
+  minimax: minimax("api.minimax.io", "USD"),
+  "minimax-cn": minimax("api.minimaxi.com", "CNY"),
 
   async "vercel-ai-gateway"(upstream, key) {
     const j = await getJson(upstream, "Vercel AI Gateway", "https://ai-gateway.vercel.sh/v1/credits", bearer(key));
