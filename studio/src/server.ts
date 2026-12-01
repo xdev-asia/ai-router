@@ -8,7 +8,9 @@ import type { Config } from "./config.ts";
 import { open, seal } from "./crypto.ts";
 import type { Mode, Project, Step, Store } from "./db.ts";
 import { STEPS, projectDir, rewind } from "./pipeline.ts";
+import { PendingLogins, challengeOf, newVerifier, oauthKind, type Grant, type Option } from "./oauth.ts";
 import { PUBLISHERS, publisherOf } from "./publishers/index.ts";
+import type { PublishContext } from "./publishers/types.ts";
 
 export interface ServerDeps {
   store: Store;
@@ -18,6 +20,10 @@ export interface ServerDeps {
   kick?: () => void;
   /** Takes new settings at once (the queue's public base URL). */
   applySettings?: (s: { publicBaseUrl: string | null }) => void;
+  /** Sign-ins waiting for their callback; one is made when not given. */
+  logins?: PendingLogins;
+  /** How a sign-in reaches the platform (tests: a fake server). */
+  oauth?: Pick<PublishContext, "fetch" | "base">;
 }
 
 /**
@@ -199,7 +205,13 @@ export function createApp(d: ServerDeps): Hono {
 
   // Channels: credentials go in, never out. The answer says which secret fields are set, not their values.
   app.get("/api/channel-kinds", (c) =>
-    c.json({ kinds: PUBLISHERS.map((p) => ({ kind: p.kind, name: p.name, secretFields: p.secretFields, configFields: p.configFields })), canStore: !!d.config.channelsKey }),
+    c.json({
+      kinds: PUBLISHERS.map((p) => {
+        const o = oauthKind(p.kind);
+        return { kind: p.kind, name: p.name, secretFields: p.secretFields, configFields: p.configFields, oauth: o ? { appFields: o.appFields, fills: o.fills } : null };
+      }),
+      canStore: !!d.config.channelsKey,
+    }),
   );
 
   app.get("/api/channels", (c) => c.json({ channels: d.store.channels().map(({ secret: _s, ...rest }) => rest) }));
@@ -225,6 +237,111 @@ export function createApp(d: ServerDeps): Hono {
     const name = typeof b?.name === "string" && b.name.trim() ? b.name.trim().slice(0, 80) : pub.name;
     const ch = { id: randomUUID(), kind: pub.kind, name, secret: seal(d.config.channelsKey, secret), config, created_at: Date.now() };
     d.store.insertChannel(ch);
+    const { secret: _s, ...shown } = ch;
+    return c.json({ channel: shown }, 201);
+  });
+
+  // Sign-in (oauth.ts): start gives the platform's page to open; the gateway's public callback calls finish with the
+  // code; the console then reads the result by its state, and picks a Page or account when there are several.
+  const logins = d.logins ?? new PendingLogins();
+  const oauthCtx: PublishContext = { fetch: d.oauth?.fetch ?? fetch, base: d.oauth?.base };
+  const STATE = /^[A-Za-z0-9_-]{40,64}$/;
+
+  const saveGrant = (kind: string, name: string, config: Record<string, string>, g: Grant) => {
+    const ch = { id: randomUUID(), kind, name: name || g.name || publisherOf(kind)!.name, secret: seal(d.config.channelsKey!, g.secret), config: { ...config, ...g.config }, created_at: Date.now() };
+    d.store.insertChannel(ch);
+    return ch;
+  };
+
+  app.post("/api/oauth/start", async (c) => {
+    if (!d.config.channelsKey) return c.json({ error: "CHANNELS_KEY is not set: credentials cannot be stored" }, 500);
+    const b = (await c.req.json().catch(() => null)) as { kind?: unknown; name?: unknown; app?: unknown; config?: unknown; redirect_uri?: unknown } | null;
+    const o = typeof b?.kind === "string" ? oauthKind(b.kind) : undefined;
+    const pub = o ? publisherOf(o.kind) : undefined;
+    if (!o || !pub) return c.json({ error: "kind: a channel kind with sign-in (youtube, tiktok, facebook, instagram, zalo)" }, 400);
+    let redirect: URL | null = null;
+    try {
+      redirect = typeof b?.redirect_uri === "string" ? new URL(b.redirect_uri) : null;
+    } catch {
+      redirect = null;
+    }
+    const local = redirect !== null && ["localhost", "127.0.0.1"].includes(redirect.hostname);
+    if (!redirect || !(redirect.protocol === "https:" || (local && redirect.protocol === "http:")) || !redirect.pathname.endsWith("/studio/oauth/callback")) {
+      return c.json({ error: "redirect_uri: the gateway's https://<host>/studio/oauth/callback" }, 400);
+    }
+    const strings = (v: unknown, keys: string[]) => {
+      const out: Record<string, string> = {};
+      for (const k of keys) {
+        const x = v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined;
+        if (typeof x === "string" && x.trim()) out[k] = x.trim();
+      }
+      return out;
+    };
+    const app_ = strings(b?.app, o.appFields.map((f) => f.key));
+    const missing = o.appFields.find((f) => !app_[f.key]);
+    if (missing) return c.json({ error: `app.${missing.key} is needed` }, 400);
+    const config = strings(b?.config, pub.configFields.filter((f) => !o.fills.includes(f.key)).map((f) => f.key));
+    const verifier = o.pkce ? newVerifier() : null;
+    const name = typeof b?.name === "string" ? b.name.trim().slice(0, 80) : "";
+    const state = logins.add({ kind: o.kind, name, app: app_, config, redirectUri: redirect.toString(), verifier });
+    return c.json({ state, authorize_url: o.authorizeUrl(app_, { redirectUri: redirect.toString(), state, challenge: verifier ? challengeOf(verifier) : null }) });
+  });
+
+  /** From the gateway's callback: the platform's code (or its refusal) for a waiting sign-in. Used once. */
+  app.post("/api/oauth/finish", async (c) => {
+    const b = (await c.req.json().catch(() => null)) as { state?: unknown; code?: unknown; error?: unknown } | null;
+    const state = typeof b?.state === "string" && STATE.test(b.state) ? b.state : "";
+    const p = state ? logins.get(state) : null;
+    if (!p) return c.json({ error: "no sign-in waits for this state (it ran out after 15 minutes, or the studio restarted)" }, 404);
+    if (p.result) return c.json({ state, status: p.result.status });
+    if (typeof b?.error === "string" && b.error) {
+      p.result = { status: "error", message: `the platform said: ${b.error.slice(0, 200)}` };
+      return c.json({ state, status: "error" });
+    }
+    const code = typeof b?.code === "string" ? b.code : "";
+    if (!code || code.length > 2048) {
+      p.result = { status: "error", message: "the platform sent no code" };
+      return c.json({ state, status: "error" });
+    }
+    const o = oauthKind(p.kind)!;
+    try {
+      const got = await o.exchange(p.app, { code, redirectUri: p.redirectUri, verifier: p.verifier }, oauthCtx);
+      const options: Option[] = Array.isArray(got) ? got : [];
+      const grant: Grant | null = Array.isArray(got) ? (got.length === 1 ? got[0]!.grant : null) : got;
+      if (grant) {
+        const ch = saveGrant(p.kind, p.name, p.config, grant);
+        p.result = { status: "done", channelId: ch.id, name: ch.name };
+      } else p.result = { status: "choose", options };
+    } catch (e) {
+      // The platform's own message; never a token (callJson says the status and message, not the URL).
+      p.result = { status: "error", message: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
+    }
+    return c.json({ state, status: p.result.status });
+  });
+
+  app.get("/api/oauth/:state", (c) => {
+    const state = c.req.param("state");
+    const p = STATE.test(state) ? logins.get(state) : null;
+    if (!p) return c.json({ error: "no such sign-in" }, 404);
+    const r = p.result;
+    return c.json({
+      kind: p.kind,
+      status: r?.status ?? "waiting",
+      channel: r?.status === "done" ? { id: r.channelId, name: r.name } : null,
+      options: r?.status === "choose" ? r.options.map((x) => ({ id: x.id, name: x.name })) : [],
+      message: r?.status === "error" ? r.message : null,
+    });
+  });
+
+  app.post("/api/oauth/:state/choose", async (c) => {
+    const state = c.req.param("state");
+    const p = STATE.test(state) ? logins.get(state) : null;
+    if (!p || p.result?.status !== "choose") return c.json({ error: "no choice waits for this sign-in" }, 404);
+    const b = (await c.req.json().catch(() => null)) as { id?: unknown } | null;
+    const opt = p.result.options.find((x) => x.id === b?.id);
+    if (!opt) return c.json({ error: "id: one of the options" }, 400);
+    const ch = saveGrant(p.kind, p.name, p.config, opt.grant);
+    p.result = { status: "done", channelId: ch.id, name: ch.name };
     const { secret: _s, ...shown } = ch;
     return c.json({ channel: shown }, 201);
   });

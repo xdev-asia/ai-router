@@ -78,3 +78,26 @@ describe("Clip Studio through the console", () => {
     expect(up.calls).toHaveLength(1);
   });
 });
+
+describe("channel sign-in callback (public)", () => {
+  const STATE = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE";
+  it("hands the code to the studio with the shared secret, then sends the browser to Channels by the state alone", async () => {
+    const up = fakeUpstream(() => new Response(JSON.stringify({ state: STATE, status: "done" }), { headers: { "content-type": "application/json" } }));
+    const { res } = await call(up, `/studio/oauth/callback?code=fake-code-123&state=${STATE}&scope=x`, { redirect: "manual" }, STUDIO);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(`/#/clips/channels?oauth=${STATE}`);
+    expect(res.headers.get("location")).not.toContain("fake-code");
+    expect(up.calls[0]!.url).toBe("http://studio.test:8791/api/oauth/finish");
+    expect(up.calls[0]!.headers.get("authorization")).toBe(`Bearer ${STUDIO.STUDIO_SECRET}`);
+    expect(JSON.parse(up.bodies[0]!)).toEqual({ state: STATE, code: "fake-code-123", error: null });
+  });
+
+  it("passes a refusal on, and calls nothing for a bad state or no studio", async () => {
+    const up = fakeUpstream(() => new Response("{}"));
+    await call(up, `/studio/oauth/callback?error=access_denied&error_description=User+denied&state=${STATE}`, { redirect: "manual" }, STUDIO);
+    expect(JSON.parse(up.bodies[0]!)).toEqual({ state: STATE, code: null, error: "User denied" });
+    expect((await call(up, "/studio/oauth/callback?code=c&state=short", {}, STUDIO)).res.status).toBe(400);
+    expect((await call(up, `/studio/oauth/callback?code=c&state=${STATE}`, {})).res.status).toBe(400);
+    expect(up.calls).toHaveLength(1);
+  });
+});

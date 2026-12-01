@@ -219,6 +219,7 @@ The console's **Clips** page (`#/clips`, `#/clips/channels`, `#/clips/<id>`) is 
 | `GET /admin/studio/status` | Whether `STUDIO_URL`/`STUDIO_SECRET` are set, the studio answers, and it has a gateway token |
 | `POST /admin/studio/connect` | Makes the system `studio` (every model allowed; narrow it on the Systems page) or renews its token, and hands the token and `<this origin>/studio` (its public files address) to the studio. The token is never answered |
 | `/admin/studio/api/*` | The studio's `/api/*`, with `STUDIO_SECRET` added. Console access as for any `/admin` call |
+| `GET /studio/oauth/callback` | Public, no sign-in: where a platform sends the browser back after a channel's sign-in. The code goes to the studio with `STUDIO_SECRET`; the browser goes on to `#/clips/channels?oauth=<state>`, which reads the result with console sign-in ([studio/README.md](studio/README.md), Channels) |
 | `GET /studio/files/<id>.mp4`, `.jpg` | Public, no sign-in: a finished clip and its cover (`Range` passed on), for previews and for Instagram and Zalo, which fetch the file themselves. Nothing else of the studio is public |
 
 In compose, `init` makes `studio-secret` and `studio-channels-key` in the `secrets` volume (also for a stack made
