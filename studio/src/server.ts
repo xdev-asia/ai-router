@@ -11,6 +11,7 @@ import { STEPS, projectDir, rewind } from "./pipeline.ts";
 import { PendingLogins, challengeOf, newVerifier, oauthKind, type Grant, type Option } from "./oauth.ts";
 import { PUBLISHERS, publisherOf } from "./publishers/index.ts";
 import type { PublishContext } from "./publishers/types.ts";
+import { WorkflowRunner, Workflows, workflowFrom, type Workflow } from "./workflows.ts";
 
 export interface ServerDeps {
   store: Store;
@@ -24,6 +25,9 @@ export interface ServerDeps {
   logins?: PendingLogins;
   /** How a sign-in reaches the platform (tests: a fake server). */
   oauth?: Pick<PublishContext, "fetch" | "base">;
+  /** Workflows (workflows.ts); made on the store when not given. */
+  workflows?: Workflows;
+  runner?: WorkflowRunner;
 }
 
 /**
@@ -344,6 +348,60 @@ export function createApp(d: ServerDeps): Hono {
     p.result = { status: "done", channelId: ch.id, name: ch.name };
     const { secret: _s, ...shown } = ch;
     return c.json({ channel: shown }, 201);
+  });
+
+  // Workflows: a recipe that makes clips (by hand or on a schedule) and posts them.
+  const workflows = d.workflows ?? new Workflows(d.store);
+  const runner = d.runner ?? new WorkflowRunner({ store: d.store, workflows, chat: (m, msgs) => d.ai.chat(m, msgs, 0.9), kick: d.kick });
+  const workflowView = (w: Workflow) => ({ ...w, topics_left: w.topics.length });
+
+  app.get("/api/workflows", (c) => c.json({ workflows: workflows.list().map(workflowView) }));
+
+  app.get("/api/workflows/:id", (c) => {
+    const w = workflows.get(c.req.param("id"));
+    if (!w) return c.json({ error: "no such workflow" }, 404);
+    const runs = workflows.projectIds(w.id).flatMap((pid) => {
+      const p = d.store.project(pid);
+      return p ? [{ ...summary(p), publications: d.store.publications(pid).map((x) => ({ channel_id: x.channel_id, status: x.status, url: x.url, scheduled_at: x.scheduled_at })) }] : [];
+    });
+    return c.json({ workflow: workflowView(w), runs });
+  });
+
+  const saveWorkflow = async (c: Context, old: Workflow | null): Promise<Response> => {
+    const w = workflowFrom(await c.req.json().catch(() => null), old, (id) => !!d.store.channel(id), Date.now());
+    if (typeof w === "string") return c.json({ error: w }, 400);
+    workflows.save(w);
+    return c.json({ workflow: workflowView(w) }, old ? 200 : 201);
+  };
+  app.post("/api/workflows", (c) => saveWorkflow(c, null));
+  app.put("/api/workflows/:id", async (c): Promise<Response> => {
+    const old = workflows.get(c.req.param("id"));
+    return old ? saveWorkflow(c, old) : c.json({ error: "no such workflow" }, 404);
+  });
+  app.delete("/api/workflows/:id", (c) => {
+    workflows.delete(c.req.param("id"));
+    return c.body(null, 204);
+  });
+
+  /** One run now: `topic`, or the next of the list, or one the chat model finds. */
+  app.post("/api/workflows/:id/run", async (c) => {
+    if (!workflows.get(c.req.param("id"))) return c.json({ error: "no such workflow" }, 404);
+    const b = (await c.req.json().catch(() => null)) as { topic?: unknown } | null;
+    try {
+      const p = await runner.run(c.req.param("id"), typeof b?.topic === "string" ? b.topic : undefined);
+      return c.json({ project: summary(p) }, 201);
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
+    }
+  });
+
+  /** A workflow's clip that waited for review: posted to the workflow's channels now. */
+  app.post("/api/projects/:id/approve", (c) => {
+    try {
+      return c.json({ publications: runner.approve(c.req.param("id")) });
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
+    }
   });
 
   app.delete("/api/channels/:id", (c) => {

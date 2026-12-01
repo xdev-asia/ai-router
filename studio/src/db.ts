@@ -45,6 +45,9 @@ export interface Project {
   plan: Plan | null;
   created_at: number;
   updated_at: number;
+  /** Set by a workflow's run (workflows.ts); columns added by it. */
+  workflow_id?: string | null;
+  instructions?: string | null;
 }
 
 export interface Channel {

@@ -910,6 +910,25 @@ body {
   flex-direction: column;
   min-width: 0;
 }
+.clips-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--x-space-2);
+}
+.wf-days,
+.wf-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--x-space-2) var(--x-space-4);
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.wf-days legend,
+.wf-channels legend {
+  font: var(--type-label);
+  margin-bottom: var(--x-space-1);
+}
 .clips-row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));

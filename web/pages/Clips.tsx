@@ -26,6 +26,7 @@ import { t, useLang, type StringKey } from "../i18n";
 import { useNotify } from "../notify";
 import { ui } from "../ui-labels";
 import { useHashParams } from "../url-state";
+import { WorkflowEditor, WorkflowsPanel } from "./ClipWorkflows";
 
 /** Clip Studio (studio/, reached through /admin/studio, worker/studio.ts). Types follow studio/README.md, API. */
 type Status = "queued" | "running" | "failed" | "done";
@@ -125,7 +126,7 @@ interface Channel {
   created_at: number;
 }
 
-export const STUDIO_TABS = ["projects", "channels"] as const;
+export const STUDIO_TABS = ["projects", "workflows", "channels"] as const;
 const BASE = "/studio/api";
 /** A project's file as the browser loads it: through /admin, with the console's session. */
 export const fileUrl = (id: string, file: string) => `/admin${BASE}/projects/${encodeURIComponent(id)}/files/${encodeURIComponent(file)}`;
@@ -152,11 +153,15 @@ const STEP_LABEL: Record<Step, StringKey> = {
   done: "clips.step.done",
 };
 
-/** What `#/clips…` names: a tab, or a project id. */
-export function clipsRoute(hash: string): { tab: (typeof STUDIO_TABS)[number]; project: string | null } {
-  const m = /^#\/clips\/([a-z0-9-]+)/.exec(hash.split("?")[0] ?? "");
+/** What `#/clips…` names: a tab, a project id, or a workflow (`#/clips/workflows/<id|new>`). */
+export function clipsRoute(hash: string): { tab: (typeof STUDIO_TABS)[number]; project: string | null; workflow?: string | null } {
+  const path = hash.split("?")[0] ?? "";
+  const wf = /^#\/clips\/workflows\/(new|[0-9a-f-]{36})$/.exec(path);
+  if (wf) return { tab: "workflows", project: null, workflow: wf[1]! };
+  const m = /^#\/clips\/([a-z0-9-]+)/.exec(path);
   if (!m) return { tab: "projects", project: null };
   if (m[1] === "channels") return { tab: "channels", project: null };
+  if (m[1] === "workflows") return { tab: "workflows", project: null };
   return /^[0-9a-f-]{36}$/.test(m[1]!) ? { tab: "projects", project: m[1]! } : { tab: "projects", project: null };
 }
 
@@ -183,6 +188,8 @@ export function Clips({ hash }: { hash: string }) {
       {!s.connected && <ConnectBanner onDone={reloadStatus} />}
       {route.project ? (
         <ProjectView key={route.project} id={route.project} />
+      ) : route.workflow ? (
+        <WorkflowEditor key={route.workflow} id={route.workflow === "new" ? null : route.workflow} />
       ) : (
         <>
           <Tabs
@@ -192,10 +199,16 @@ export function Clips({ hash }: { hash: string }) {
             onChange={(id) => {
               window.location.hash = id === "projects" ? "#/clips" : `#/clips/${id}`;
             }}
-            items={STUDIO_TABS.map((id) => ({ id, label: t(id === "projects" ? "clips.tab.projects" : "clips.tab.channels") }))}
+            items={STUDIO_TABS.map((id) => ({ id, label: t(`clips.tab.${id}` as StringKey) }))}
           />
           <div role="tabpanel" id={`clips-panel-${route.tab}`} aria-labelledby={`clips-tab-${route.tab}`}>
-            {route.tab === "channels" ? <ChannelsPanel canStore={s.can_store !== false} /> : <ProjectsPanel connected={s.connected} />}
+            {route.tab === "channels" ? (
+              <ChannelsPanel canStore={s.can_store !== false} />
+            ) : route.tab === "workflows" ? (
+              <WorkflowsPanel connected={s.connected} />
+            ) : (
+              <ProjectsPanel connected={s.connected} />
+            )}
           </div>
         </>
       )}
