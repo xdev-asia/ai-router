@@ -24,7 +24,8 @@ const GROQ_LIMITS = {
   "x-ratelimit-reset-requests": "6h",
   "x-ratelimit-limit-tokens": "8000",
   "x-ratelimit-remaining-tokens": "7927",
-  "x-ratelimit-reset-tokens": "547ms",
+  // Long enough that no test sees it pass: with "547ms" a second look could land after the reset (flaky).
+  "x-ratelimit-reset-tokens": "30s",
 };
 /** Groq as the probe sees it: the model list (no limits on it), then one chat answer with the limits in its headers. */
 const groq = (chat: () => Response = () => json({ choices: [] }, 200, GROQ_LIMITS)) => fakeUpstream((req) => (req.url.endsWith("/models") ? json(GROQ_MODELS) : chat()));
