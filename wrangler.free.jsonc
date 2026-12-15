@@ -1,0 +1,34 @@
+// The gateway on a Cloudflare account of your own, on the Workers Free plan.
+// `npx wrangler deploy -c wrangler.free.jsonc`; README, "Deploy free on Cloudflare Workers", has the steps.
+// wrangler.jsonc is xDev's own deployment (its D1 id and its custom domain); this file names no account resource.
+{
+  "name": "ai-router",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-10-15",
+  // Same flags as wrangler.jsonc: request.signal ends the provider request when the client goes away.
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  // No database_id: the first `wrangler deploy` makes the D1 database and writes its id back here.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ai-router",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/admin/*", "/anthropic/*", "/openai/*", "/auth/*", "/health", "/api/health", "/v1", "/v1/*", "/v1beta/*", "/skills", "/skills/*", "/mcp", "/mcp/*", "/studio/*", "/telegram/*"]
+  },
+  // https://ai-router.<your subdomain>.workers.dev. For a domain on the same account, add
+  // "routes": [{ "pattern": "llm.example.com", "custom_domain": true }]
+  "workers_dev": true,
+  "vars": {
+    "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+    // Empty: sign-in with an OpenID Connect provider is off, the console takes the admin token only.
+    "OIDC_CLIENT_ID": ""
+  },
+  // Secrets (wrangler secret put -c wrangler.free.jsonc): ADMIN_TOKEN_SHA256 and CONNECTIONS_KEY at least. See README.
+  "observability": { "enabled": true }
+}
