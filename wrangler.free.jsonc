@@ -7,7 +7,7 @@
   "compatibility_date": "2026-10-15",
   // Same flags as wrangler.jsonc: request.signal ends the provider request when the client goes away.
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
-  // No database_id: the first `wrangler deploy` makes the D1 database and writes its id back here.
+  // No database_id: the first `wrangler deploy` makes the D1 database, later deploys keep it.
   "d1_databases": [
     {
       "binding": "DB",
