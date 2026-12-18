@@ -7,7 +7,9 @@ import { CODEX_DEFAULT_INSTRUCTIONS } from "./vendor/codexInstructions.js";
  * completions request into that request, and the stream of `response.*` events back into a chat completion.
  */
 export const CODEX_URL = "https://chatgpt.com/backend-api/codex/responses";
-const CLI_VERSION = "0.167.1";
+/** The Codex CLI version the gateway sends as, 9router v0.6.3's: 9router notes GPT 6.3 needs 0.177.0 or later. */
+export const CODEX_CLI_VERSION = "0.177.1";
+const CLI_VERSION = CODEX_CLI_VERSION;
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"];
 
 type Json = Record<string, unknown>;

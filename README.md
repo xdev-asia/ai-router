@@ -265,7 +265,7 @@ are kept, for the record (they are not pinned): `POST /admin/fine-tuned-models` 
 ## Model sync
 
 The model lists in `worker/model-catalog.ts` are fixed when the catalog is made. A provider's own list can be synced
-on top of it, so a model it adds (Codex `gpt-6.2-sol`) is listed without a new release (`worker/model-sync.ts`):
+on top of it, so a model it adds (Codex `gpt-6.4-sol`) is listed without a new release (`worker/model-sync.ts`):
 
 - **Codex:** `codex/models?client_version=` on chatgpt.com with the first Codex connection that is on, the list Codex
   CLI reads, through the Codex relay when one is set. It carries each model's name, thinking levels and context.

@@ -269,6 +269,20 @@ describe("GET /v1/models (FR-MDL-08)", () => {
     expect(data.find((m) => m.id === "cx/gpt-6-astra")).not.toHaveProperty("thinking_levels");
   });
 
+  it("lists the Codex models of 9router v0.6.3: GPT 6.3 Astra and GPT 6.2 Sol and Astra", async () => {
+    const token = await addSystem("chat");
+    await allow("chat", ["codex/*"]);
+    await connection("codex");
+    const data = await list(fakeUpstream(() => json({ data: [] })), token);
+    const levels = ["low", "medium", "high", "xhigh", "max"];
+    for (const id of ["gpt-6.3-astra", "gpt-6.3-astra[1m]", "gpt-6.2-sol", "gpt-6.2-sol[1m]"]) {
+      expect(data.find((m) => m.id === `cx/${id}`), id).toMatchObject({ owned_by: "cx", thinking_levels: levels });
+    }
+    for (const id of ["gpt-6.2-astra", "gpt-6.2-astra[1m]"]) {
+      expect(data.find((m) => m.id === `cx/${id}`), id).not.toHaveProperty("thinking_levels");
+    }
+  });
+
   it("lists an alias's target", async () => {
     const token = await addSystem("chat");
     await allow("chat", ["groq/*"]);

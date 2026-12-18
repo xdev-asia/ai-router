@@ -345,6 +345,12 @@ export const CATALOG: Partial<Record<ProviderId, CatalogProvider>> = {
     alias: "cx",
     thinking: {"options": ["auto", "none", "low", "medium", "high"], "default": "auto"},
     models: [
+      {"id": "gpt-6.3-astra", "name": "GPT 6.3 Astra", "thinking": ["low", "medium", "high", "xhigh", "max"]},
+      {"id": "gpt-6.3-astra[1m]", "name": "GPT 6.3 Astra (extended context)", "thinking": ["low", "medium", "high", "xhigh", "max"], "upstream": "gpt-6.3-astra"},
+      {"id": "gpt-6.2-sol", "name": "GPT 6.2 Sol", "thinking": ["low", "medium", "high", "xhigh", "max"]},
+      {"id": "gpt-6.2-sol[1m]", "name": "GPT 6.2 Sol (extended context)", "thinking": ["low", "medium", "high", "xhigh", "max"], "upstream": "gpt-6.2-sol"},
+      {"id": "gpt-6.2-astra", "name": "GPT 6.2 Astra"},
+      {"id": "gpt-6.2-astra[1m]", "name": "GPT 6.2 Astra (extended context)", "upstream": "gpt-6.2-astra"},
       {"id": "gpt-6.1-sol", "name": "GPT 6.1 Sol", "thinking": ["low", "medium", "high", "xhigh", "max"]},
       {"id": "gpt-6.1-terra", "name": "GPT 6.1 Terra", "thinking": ["low", "medium", "high", "xhigh", "max"]},
       {"id": "gpt-6-astra", "name": "GPT 6.0 Astra"},

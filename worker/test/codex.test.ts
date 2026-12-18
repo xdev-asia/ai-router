@@ -178,6 +178,10 @@ describe("requests through a Codex account", () => {
     expect(sent.headers.get("authorization")).toBe("Bearer at-1");
     expect(sent.headers.get("chatgpt-account-id")).toBe("acc_1");
     expect(sent.headers.get("originator")).toBe("codex_cli_rs");
+    // 9router v0.6.3: GPT 6.3 needs a Codex client of 0.177.0 or later.
+    const [major, minor] = sent.headers.get("version")!.split(".").map(Number);
+    expect(major! > 0 || minor! >= 177, sent.headers.get("version")!).toBe(true);
+    expect(sent.headers.get("user-agent")).toBe(`codex_cli_rs/${sent.headers.get("version")}`);
     expect(sent.headers.get("accept")).toBe("text/event-stream");
     expect(sent.headers.get("session_id")).toMatch(/^[0-9a-f-]{36}$/);
     const body = JSON.parse(up.bodies[0]!);

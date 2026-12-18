@@ -10,6 +10,7 @@
  *   `/chat/completions` (readCopilotModels).
  * Anything else (Anthropic has its own live list, sign-ins without a list) is not synced.
  */
+import { CODEX_CLI_VERSION } from "./codex";
 import { candidatesFor } from "./connections";
 import { connectionAccess } from "./connections";
 import type { Env } from "./env";
@@ -20,7 +21,7 @@ import { codexCall } from "./quota";
 type Fetch = (req: Request) => Promise<Response>;
 
 /** The Codex CLI version the models list is asked for: the backend may hide models from older clients. */
-export const CODEX_CLIENT_VERSION = "0.169.1";
+export const CODEX_CLIENT_VERSION = CODEX_CLI_VERSION;
 /** A synced model the catalog lacks counts as new for this long after it first showed up. */
 const NEW_FOR_S = 7 * 86_400;
 
