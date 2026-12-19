@@ -561,7 +561,7 @@ All under `/admin`, `Authorization: Bearer <admin token>` or the console's xDev 
 | `POST /systems/:id/rotate` | | `{id, token}`; the old token stops working |
 | `PATCH /systems/:id` | `{name?, monthly_token_cap?, disabled?, allowed_models?, rtk?, caveman?, ponytail?}` | the system |
 | `GET /connections` | | connections, by provider and priority (no secrets) |
-| `POST /connections` | `{provider, name, api_key}` | `201` the connection; `400`; `500 not_configured` without `CONNECTIONS_KEY` |
+| `POST /connections` | `{provider, name, api_key}`. A custom provider's `api_key` may be `""`, for an endpoint that takes no key: its requests then carry no `Authorization` header | `201` the connection; `400`; `500 not_configured` without `CONNECTIONS_KEY` |
 | `PATCH /connections/:id` | `{name?, disabled?, priority?, api_key?}` | the connection. A new `api_key` clears its cooldown and last error |
 | `DELETE /connections/:id` | | `204`; `404` |
 | `GET /providers` | | `[{id, name, format, auth, env_key, key_url, strategy}]`: the providers the gateway can reach; `env_key` says the environment holds a key |
@@ -752,7 +752,7 @@ sudo mac/install.sh                # both; or: sudo mac/install.sh mac-tts | oll
 ollama pull qwen3:8b
 ```
 
-Then in the console, Providers, add the two custom providers (format OpenAI). Give each a connection with any key,
+Then in the console, Providers, add the two custom providers (format OpenAI). Give each a connection with no key,
 because neither checks it, and sync its models. In Clip Studio, `tts_model: mac/linh` and `voice: Linh` give a
 Vietnamese voice with no quota. Run `install.sh` again after pulling a new `mac-tts.py`. Logs are in
 `~/Library/Logs/ollama.log` and `~/Library/Logs/mac-tts.log`.

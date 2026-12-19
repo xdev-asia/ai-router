@@ -6,7 +6,7 @@ import { accountFailure, candidatesFor, noteFailure, noteSuccess, type Candidate
 import { providerHeaders } from "./provider-headers";
 import { codexDestinationFor } from "./proxy-pools";
 import type { AppEnv } from "./env";
-import { ANTHROPIC_VERSION, COMBO_NAME, anthropicBase, allowedPatterns, allows, expandCombo, isModelName, parseModel, providerDef, targetName, usageOfOpenAI, type ModelRef, type Target } from "./providers";
+import { ANTHROPIC_VERSION, COMBO_NAME, anthropicBase, allowedPatterns, allows, bearer, expandCombo, isModelName, parseModel, providerDef, targetName, usageOfOpenAI, type ModelRef, type Target } from "./providers";
 import { applyThinking, disabledSet, getAlias, getProviderThinking, inferProvider, stripMarkers, upstreamModel, type Thinking } from "./models";
 import { record, type Upstream } from "./proxy";
 import { chatToMessages, messageToChat, openaiErrorBody, streamToChat, TranslateError } from "./translate/openai-anthropic";
@@ -250,7 +250,7 @@ async function callOpenAICompatible(c: Context<AppEnv>, upstream: Upstream, syst
       ? await wire.request(body)
       : new Request(`${p.baseUrl}/chat/completions`, {
           method: "POST",
-          headers: { ...p.headers, ...extra, authorization: `Bearer ${key}`, "content-type": "application/json" },
+          headers: { ...p.headers, ...extra, ...bearer(key), "content-type": "application/json" },
           body: JSON.stringify(body),
         }),
   );
@@ -413,7 +413,8 @@ async function attemptTarget(run: Run, target: Target, req: Json): Promise<Attem
   for (const cand of await candidatesFor(c.env, target.provider, run.keySystem ?? system.id, now, upstream, target.model)) {
     if (clientGone()) return clientClosed();
     const key = await cand.key();
-    if (!key) continue;
+    // "" is a keyless custom provider's key: sent as no Authorization header.
+    if (key === null) continue;
     if (typeof key !== "string") {
       // A subscription login with no usable token (401: sign in again; 502: the sign-in service is down): say
       // so, set the account aside, try the next one. An answer from an earlier account is kept.

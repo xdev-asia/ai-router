@@ -340,6 +340,7 @@ export const en = {
   "providers.apiKey": "API key",
   "providers.apiKeyHint": "Stored encrypted. It is not shown again.",
   "providers.apiKeyKeepHint": "Leave empty to keep the current key.",
+  "providers.apiKeyOptionalHint": "Stored encrypted and not shown again. Leave empty for an endpoint that takes no key.",
   "providers.apiKeyRequired": "Enter the provider's API key.",
   "providers.setting.region": "Region",
   "providers.setting.account_id": "Account ID",

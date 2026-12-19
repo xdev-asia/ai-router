@@ -725,6 +725,7 @@ export function ProviderDetail({ id }: { id: string }) {
           provider={id}
           account={pending.account}
           settings={provider?.settings ?? []}
+          keyless={provider?.custom === true}
           pools={pools}
           onCancel={() => setPending(null)}
           onChanged={reload}
@@ -939,6 +940,7 @@ function AccountDialog({
   provider,
   account,
   settings,
+  keyless = false,
   pools,
   onCancel,
   onChanged,
@@ -948,6 +950,8 @@ function AccountDialog({
   account: Connection | null;
   /** The provider's connection settings; their saved values are never sent back, so editing starts empty. */
   settings: ProviderSetting[];
+  /** A custom provider: its endpoint may take no key, so the key may be left empty (sent as no header). */
+  keyless?: boolean;
   pools: Pool[];
   onCancel: () => void;
   /** Some keys of a bulk add were saved and the dialog stays open for the rest. */
@@ -978,8 +982,8 @@ function AccountDialog({
   const missingSetting = (s: ProviderSetting) => !account && s.required && (values[s.name] ?? "").trim() === "";
   const settingsOk = !isKey || !settings.some(missingSetting);
   const nameOk = name.trim() !== "" && name.length <= 100;
-  // A new account needs a key; an existing one keeps its key when the field is left empty.
-  const keyOk = account ? true : apiKey.trim() !== "";
+  // A new account needs a key, unless the provider is custom; an existing one keeps its key when the field is left empty.
+  const keyOk = account || keyless ? true : apiKey.trim() !== "";
   const parsed = parseBulkKeys(bulk);
   const poolOptions = [{ value: "", label: t("providers.poolNone") }, ...pools.map((p) => ({ value: p.id, label: p.name }))];
   const poolBody = (p: string) => (p ? { proxy_pool: p } : {});
@@ -996,7 +1000,7 @@ function AccountDialog({
   /** The key is checked by the gateway at the provider; only the outcome and the time it took are shown. */
   async function runCheck() {
     const key = apiKey.trim();
-    if (!key) return;
+    if (!key && !keyless) return;
     setChecking(true);
     setCheck(null);
     const started = performance.now();
@@ -1164,7 +1168,7 @@ function AccountDialog({
         <>
           <Field
             label={t("providers.apiKey")}
-            hint={account ? t("providers.apiKeyKeepHint") : t("providers.apiKeyHint")}
+            hint={account ? t("providers.apiKeyKeepHint") : keyless ? t("providers.apiKeyOptionalHint") : t("providers.apiKeyHint")}
             type="password"
             value={apiKey}
             autoComplete="off"
@@ -1177,7 +1181,7 @@ function AccountDialog({
           />
           {settingFields}
           <div className="account-check" aria-live="polite">
-            <Button size="sm" icon="check" disabled={checking || busy || apiKey.trim() === ""} onClick={() => void runCheck()}>
+            <Button size="sm" icon="check" disabled={checking || busy || (apiKey.trim() === "" && !keyless)} onClick={() => void runCheck()}>
               {checking ? t("providers.checking") : t("providers.check")}
             </Button>
             {check && <StatusDot tone={check.ok ? "ok" : "danger"} label={check.text} />}

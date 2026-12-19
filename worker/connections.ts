@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { exhaustedUntil, limitScope, shareLeft, type Limits } from "./limits";
-import { ANTHROPIC_VERSION, anthropicBase, isProvider, providerDef, providerKey, type ProviderId } from "./providers";
+import { ANTHROPIC_VERSION, anthropicBase, bearer, isProvider, providerDef, providerKey, type ProviderId } from "./providers";
 import { oauthToken } from "./oauth";
 import { open, seal } from "./secret-box";
 import { checkRequest } from "./wire";
@@ -89,13 +89,13 @@ export async function createApiKeyConnection(
   return getConnection(env.DB, id);
 }
 
-/** The API key and settings inside a sealed secret; null when it cannot be opened (CONNECTIONS_KEY changed) or holds no key. */
+/** The API key and settings inside a sealed secret; null when it cannot be opened (CONNECTIONS_KEY changed). "" : a keyless custom provider. */
 export async function secretOf(env: Env, secret: string): Promise<{ apiKey: string; settings: Record<string, string> } | null> {
   const plain = await open(env, secret);
   if (plain === null) return null;
   try {
     const v = JSON.parse(plain) as { api_key?: unknown; settings?: unknown };
-    if (typeof v.api_key !== "string" || v.api_key === "") return null;
+    if (typeof v.api_key !== "string") return null;
     const settings: Record<string, string> = {};
     if (v.settings && typeof v.settings === "object") for (const [k, s] of Object.entries(v.settings)) if (typeof s === "string") settings[k] = s;
     return { apiKey: v.api_key, settings };
@@ -264,12 +264,12 @@ export async function checkKey(env: Env, upstream: (req: Request) => Promise<Res
   try {
     // Providers reached through worker/wire.ts check with their own request (or, for Vertex, a token exchange).
     const own = await checkRequest(upstream, provider, key, settings);
-    if (own && !(own instanceof Request)) return own.ok ? { ok: true } : { ok: false, status: own.status, message: own.message.split(key).join("***") };
+    if (own && !(own instanceof Request)) return own.ok ? { ok: true } : { ok: false, status: own.status, message: hideKey(own.message, key) };
     const req =
       own ??
       (def.format === "anthropic"
         ? new Request(anthropicBase(env, provider) + "/v1/models?limit=1", { headers: { "x-api-key": key, "anthropic-version": ANTHROPIC_VERSION } })
-        : new Request(def.modelsUrl ?? `${def.baseUrl}/models`, { headers: { ...def.headers, authorization: `Bearer ${key}` } }));
+        : new Request(def.modelsUrl ?? `${def.baseUrl}/models`, { headers: { ...def.headers, ...bearer(key) } }));
     up = await upstream(req);
   } catch {
     return { ok: false, status: 502, message: `could not reach ${provider}` };
@@ -279,8 +279,11 @@ export async function checkKey(env: Env, upstream: (req: Request) => Promise<Res
   const e = body?.error;
   const message = typeof e === "string" ? e : typeof e?.message === "string" ? e.message : typeof body?.message === "string" ? body.message : `upstream error ${up.status}`;
   // A provider that echoes the key back in its error must not get it into an answer.
-  return { ok: false, status: up.status, message: message.split(key).join("***") };
+  return { ok: false, status: up.status, message: hideKey(message, key) };
 }
+
+/** `message` with `key` masked; whole when there is no key. */
+const hideKey = (message: string, key: string) => (key === "" ? message : message.split(key).join("***"));
 
 /** A console connection with a way to get its key or access token, for calls the gateway makes on its own (quota). */
 export interface ConnectionAccess {

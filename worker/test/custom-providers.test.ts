@@ -262,6 +262,56 @@ describe("routing to a custom provider", () => {
   });
 });
 
+describe("a custom provider with no key (a keyless endpoint)", () => {
+  it("takes a connection with an empty key and sends no Authorization header to chat, sync and the key test", async () => {
+    await create({ id: "open-llm", name: "Open LLM", format: "openai", base_url: "https://open.test/v1" });
+    const id = await connect("open-llm", "");
+    const listed = JSON.parse((await admin("GET", "/connections")).text) as { id: string; hint: string | null }[];
+    expect(listed.find((x) => x.id === id)?.hint).toBeNull();
+
+    const token = await addSystem("app");
+    await allow("app", ["open-llm/*"]);
+    const up = fakeUpstream((req) => (req.url.endsWith("/models") ? json({ data: [{ id: "open-small" }] }) : json(COMPLETION)));
+    const { res, text } = await call(up, "/openai/v1/chat/completions", chat(token, "open-llm/open-small"));
+    expect(res.status, text).toBe(200);
+    expect(up.calls[0]!.url).toBe("https://open.test/v1/chat/completions");
+    expect(up.calls[0]!.headers.has("authorization")).toBe(false);
+
+    const synced = await admin("POST", "/providers/open-llm/models/sync", undefined, up);
+    expect(JSON.parse(synced.text), synced.text).toMatchObject({ provider: "open-llm", count: 1, added: ["open-small"] });
+    const tested = await admin("POST", `/connections/${id}/test`, undefined, up);
+    expect(JSON.parse(tested.text)).toEqual({ ok: true });
+    for (const c of up.calls) expect(c.headers.has("authorization"), c.url).toBe(false);
+  });
+
+  it("keeps an error message whole when the key is empty", async () => {
+    await create({ id: "open-llm", name: "Open LLM", format: "openai", base_url: "https://open.test/v1" });
+    const id = await connect("open-llm", "");
+    const up = fakeUpstream(() => json({ error: { message: "rate limited" } }, 429));
+    const tested = await admin("POST", `/connections/${id}/test`, undefined, up);
+    expect(JSON.parse(tested.text)).toEqual({ ok: false, status: 429, message: "rate limited" });
+  });
+
+  it("checks an empty key, and lets a connection's key be cleared", async () => {
+    await create({ id: "open-llm", name: "Open LLM", format: "openai", base_url: "https://open.test/v1" });
+    const up = fakeUpstream(() => json({ data: [] }));
+    const checked = await admin("POST", "/connections/check", { provider: "open-llm", api_key: "" }, up);
+    expect(JSON.parse(checked.text)).toEqual({ ok: true });
+    expect(up.calls[0]!.headers.has("authorization")).toBe(false);
+    const id = await connect("open-llm", "sk-open-test-12345678");
+    const cleared = await admin("PATCH", `/connections/${id}`, { api_key: "" });
+    expect(cleared.res.status, cleared.text).toBe(200);
+    expect((JSON.parse(cleared.text) as { hint: string | null }).hint).toBeNull();
+  });
+
+  it("still requires a key for a built-in provider", async () => {
+    for (const body of [{ provider: "groq", name: "main", api_key: "" }, { provider: "groq", name: "main", api_key: "   " }]) {
+      expect((await admin("POST", "/connections", body)).res.status).toBe(400);
+    }
+    expect((await admin("POST", "/connections/check", { provider: "groq", api_key: "" })).res.status).toBe(400);
+  });
+});
+
 describe("custom provider lookups", () => {
   it("see the providers of the request they run in, not another request's", async () => {
     const { isProvider, runWithCustomProviders } = await import("../providers");

@@ -212,6 +212,8 @@ export function runWithCustomProviders<T>(rows: readonly CustomProviderRow[], fn
 }
 
 export const isCustomProvider = (p: string): boolean => customMap().has(p);
+/** The Authorization header for an OpenAI-style key; none for the empty key of a keyless custom provider. */
+export const bearer = (key: string): Record<string, string> => (key === "" ? {} : { authorization: `Bearer ${key}` });
 /** Built-in ids first (the first six as written, the others by id), then the owner's. */
 const BUILTIN_IDS = ((ids: string[]) => [...ids.slice(0, 6), ...ids.slice(6).sort()])(Object.keys(PROVIDERS));
 export const providerIds = (): ProviderId[] => [...BUILTIN_IDS, ...customMap().keys()];

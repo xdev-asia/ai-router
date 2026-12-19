@@ -44,6 +44,8 @@ type SystemRow = Parameters<typeof toSystem>[0];
 const isCap = (v: unknown): v is number | null => v === null || (typeof v === "number" && Number.isSafeInteger(v) && v >= 0);
 const isName = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && v.length <= 100;
 const isApiKey = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && v.length <= 4096;
+/** A key for `provider`: a custom provider may have none (an endpoint that takes no key), sent as no header. */
+const isKeyFor = (provider: string, v: unknown): v is string => isApiKey(v) || (isCustomProvider(provider) && typeof v === "string" && v.trim() === "" && v.length <= 4096);
 const isPriority = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1 && v <= 1000;
 const NO_BOX = { error: "not_configured", hint: "set the CONNECTIONS_KEY secret: 32 random bytes, base64" } as const;
 
@@ -462,8 +464,8 @@ export function adminRoutes(upstream: Upstream, idp: Idp, opts: { trusted?: bool
 
   a.post("/connections", async (c) => {
     const b = await readJson(c.req.raw);
-    if (!b || typeof b.provider !== "string" || !isProvider(b.provider) || !isName(b.name) || !isApiKey(b.api_key)) {
-      return c.json({ error: "invalid_input", hint: "provider: a known provider id, name: 1-100 chars, api_key: the provider's key" }, 400);
+    if (!b || typeof b.provider !== "string" || !isProvider(b.provider) || !isName(b.name) || !isKeyFor(b.provider, b.api_key)) {
+      return c.json({ error: "invalid_input", hint: "provider: a known provider id, name: 1-100 chars, api_key: the provider's key (may be empty for a custom provider)" }, 400);
     }
     if (providerDef(b.provider).auth === "oauth") {
       return c.json({ error: "invalid_input", hint: "this provider takes a sign-in, not an API key: POST /admin/oauth/:provider/start" }, 400);
@@ -486,7 +488,7 @@ export function adminRoutes(upstream: Upstream, idp: Idp, opts: { trusted?: bool
   /** The console's Check button: asks the provider with a key that is not stored. The answer never has the key. */
   a.post("/connections/check", async (c) => {
     const b = await readJson(c.req.raw);
-    if (!b || typeof b.provider !== "string" || !isProvider(b.provider) || !isApiKey(b.api_key) || providerDef(b.provider).auth === "oauth") {
+    if (!b || typeof b.provider !== "string" || !isProvider(b.provider) || !isKeyFor(b.provider, b.api_key) || providerDef(b.provider).auth === "oauth") {
       return c.json({ error: "invalid_input", hint: "provider: a known API-key provider id, api_key: the provider's key" }, 400);
     }
     if (!keyShapeOk(b.provider, b.api_key.trim())) return c.json({ error: "invalid_input", field: "api_key" }, 400);
@@ -525,7 +527,7 @@ export function adminRoutes(upstream: Upstream, idp: Idp, opts: { trusted?: bool
     }
     if ("api_key" in b || "settings" in b) {
       if (cur.auth_type !== "api_key") return c.json({ error: "invalid_input", field: "api_key" in b ? "api_key" : "settings" }, 400);
-      if ("api_key" in b && (!isApiKey(b.api_key) || !keyShapeOk(cur.provider, b.api_key.trim()))) return c.json({ error: "invalid_input", field: "api_key" }, 400);
+      if ("api_key" in b && (!isKeyFor(cur.provider, b.api_key) || !keyShapeOk(cur.provider, b.api_key.trim()))) return c.json({ error: "invalid_input", field: "api_key" }, 400);
       const media = "api_key" in b ? mediaProvider(cur.provider) : null;
       if (media && keyFormatError(media, (b.api_key as string).trim())) return c.json({ error: "invalid_input", field: "api_key" }, 400);
       // The key and the settings are sealed together: a new key keeps the settings, new settings keep the key.

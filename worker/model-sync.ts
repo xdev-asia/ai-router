@@ -15,7 +15,7 @@ import { candidatesFor } from "./connections";
 import { connectionAccess } from "./connections";
 import type { Env } from "./env";
 import { CATALOG } from "./model-catalog";
-import { isModelName, providerDef, type ProviderId } from "./providers";
+import { bearer, isModelName, providerDef, type ProviderId } from "./providers";
 import { codexCall } from "./quota";
 
 type Fetch = (req: Request) => Promise<Response>;
@@ -134,10 +134,10 @@ async function fetchOpenAI(env: Env, upstream: Fetch, provider: ProviderId): Pro
       break;
     }
   }
-  if (!key) return { ok: false, status: 409, message: provider === "github" ? "no GitHub Copilot sign-in that is on: sign in on the Providers page first" : `no key for ${provider}: add a connection first` };
+  if (key === null) return { ok: false, status: 409, message: provider === "github" ? "no GitHub Copilot sign-in that is on: sign in on the Providers page first" : `no key for ${provider}: add a connection first` };
   let res: Response;
   try {
-    res = await upstream(new Request(url, { headers: { ...def.headers, authorization: `Bearer ${key}`, accept: "application/json" } }));
+    res = await upstream(new Request(url, { headers: { ...def.headers, ...bearer(key), accept: "application/json" } }));
   } catch {
     return { ok: false, status: 502, message: `could not reach ${provider}` };
   }

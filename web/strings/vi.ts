@@ -342,6 +342,7 @@ export const vi: Record<keyof typeof en, string> = {
   "providers.apiKey": "API key",
   "providers.apiKeyHint": "Được lưu ở dạng mã hoá. Không hiển thị lại.",
   "providers.apiKeyKeepHint": "Để trống để giữ key hiện tại.",
+  "providers.apiKeyOptionalHint": "Được lưu ở dạng mã hoá, không hiển thị lại. Để trống nếu endpoint không cần key.",
   "providers.apiKeyRequired": "Nhập API key của nhà cung cấp.",
   "providers.setting.region": "Vùng",
   "providers.setting.account_id": "Account ID",

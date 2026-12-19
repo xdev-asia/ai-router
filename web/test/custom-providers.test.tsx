@@ -216,6 +216,25 @@ describe("provider detail: a custom provider", () => {
     expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ name: "Corp 2", format: "openai", base_url: "https://llm.corp.test/v1" });
   });
 
+  it("adds a connection with no key, for an endpoint that takes none, and checks it", async () => {
+    routes["GET /admin/connections"] = () => json([]);
+    routes["POST /admin/connections/check"] = () => json({ ok: true });
+    routes["POST /admin/connections"] = (body) => json({ ...conn("c9", "corp"), name: (body as { name: string }).name, hint: null }, 201);
+    render(<ProviderDetail id="corp" />);
+    fireEvent.click(await screen.findByRole("button", { name: t("providers.add") }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(t("providers.apiKeyOptionalHint"))).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText(t("providers.name")), { target: { value: "Open" } });
+    const check = within(dialog).getByRole("button", { name: t("providers.check") }) as HTMLButtonElement;
+    expect(check.disabled).toBe(false);
+    fireEvent.click(check);
+    expect(await within(dialog).findByText(new RegExp(t("providers.checkOk", { ms: "\\d+" }).replace(/[()]/g, "\\$&")))).toBeTruthy();
+    expect(calls.find((c) => c.url === "/admin/connections/check")!.body).toEqual({ provider: "corp", api_key: "" });
+    fireEvent.click(within(dialog).getByRole("button", { name: t("providers.add") }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/admin/connections")).toBe(true));
+    expect(calls.find((c) => c.method === "POST" && c.url === "/admin/connections")!.body).toEqual({ provider: "corp", name: "Open", api_key: "" });
+  });
+
   it("says why a provider with connections cannot be deleted", async () => {
     routes["GET /admin/connections"] = () => json([conn("c5", "corp")]);
     routes["DELETE /admin/custom-providers/corp"] = () => json({ error: "in_use", message: "delete its 1 connection(s) first", connections: 1 }, 409);
