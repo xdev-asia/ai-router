@@ -206,7 +206,7 @@ describe("model admin API (FR-MDL-04, 09, 10, 12)", () => {
     await adminCall(up, "POST", "/models/disabled", { provider: "groq", ids: ["llama-3.3-70b-versatile"] });
     const card = JSON.parse((await adminCall(up, "GET", "/providers/groq/models")).text);
     expect(card).toMatchObject({ provider: "groq", alias: "groq", thinking: null });
-    expect(card.models[0]).toEqual({ id: "my-model", name: "Mine 2", custom: true, disabled: false });
+    expect(card.models[0]).toEqual({ id: "my-model", name: "Mine 2", custom: true, disabled: false, test: null });
     expect(card.models.find((m: { id: string }) => m.id === "llama-3.3-70b-versatile")).toMatchObject({ custom: false, disabled: true });
     await adminCall(up, "DELETE", "/models/custom?provider=groq&id=my-model");
     await adminCall(up, "DELETE", "/models/disabled?provider=groq");
@@ -231,8 +231,62 @@ describe("model admin API (FR-MDL-04, 09, 10, 12)", () => {
     expect(bad.ok).toBe(false);
     expect(bad.error).toContain("model gone");
     const none = JSON.parse((await adminCall(up, "POST", "/models/test", { model: "mistral/mistral-large-latest" })).text);
-    expect(none).toEqual({ ok: false, error: "No active credentials for provider: mistral" });
+    expect(none).toMatchObject({ ok: false, error: "No active credentials for provider: mistral" });
     expect(await usageRows("chat")).toHaveLength(0);
+  });
+});
+
+describe("saved model test results (Test all models)", () => {
+  type Card = { models: { id: string; test: { ok: boolean; error: string | null; latency_ms: number; tested_at: number } | null }[] };
+  const card = async (up: FakeUpstream, provider: string) => JSON.parse((await adminCall(up, "GET", `/providers/${provider}/models`)).text) as Card;
+  const testOf = async (up: FakeUpstream, provider: string, id: string) => (await card(up, provider)).models.find((m) => m.id === id)?.test;
+
+  it("saves a model test's result and lists it with the model", async () => {
+    const up = fakeUpstream(() => json(COMPLETION));
+    expect(await testOf(up, "groq", "llama-3.3-70b-versatile")).toBeNull();
+    const ok = JSON.parse((await adminCall(up, "POST", "/models/test", { model: GROQ })).text);
+    expect(ok).toMatchObject({ ok: true, tested_at: expect.any(Number) });
+    expect(await testOf(up, "groq", "llama-3.3-70b-versatile")).toEqual({ ok: true, error: null, latency_ms: expect.any(Number), tested_at: expect.any(Number) });
+
+    up.reply = () => json({ error: { message: "model gone" } }, 404);
+    await adminCall(up, "POST", "/models/test", { model: GROQ });
+    const failed = await testOf(up, "groq", "llama-3.3-70b-versatile");
+    expect(failed?.ok).toBe(false);
+    expect(failed?.error).toMatch(/^HTTP 404/);
+    expect(failed?.error).toContain("model gone");
+  });
+
+  it("saves a test that found no credentials as failed", async () => {
+    const up = fakeUpstream(() => json(COMPLETION));
+    await adminCall(up, "POST", "/models/test", { model: "mistral/mistral-large-latest" });
+    expect(await testOf(up, "mistral", "mistral-large-latest")).toMatchObject({ ok: false, error: "No active credentials for provider: mistral" });
+  });
+
+  it("redacts a key an upstream error echoes before saving it", async () => {
+    const up = fakeUpstream(() => json({ error: { message: "Incorrect API key provided: sk-abcdef123456" } }, 401));
+    const answer = (await adminCall(up, "POST", "/models/test", { model: GROQ })).text;
+    expect(answer).not.toContain("sk-abcdef123456");
+    const saved = await testOf(up, "groq", "llama-3.3-70b-versatile");
+    expect(saved?.error).toContain("***");
+    expect(saved?.error).not.toContain("sk-abcdef123456");
+    const row = await env.DB.prepare("SELECT error FROM model_test").first<{ error: string }>();
+    expect(row?.error).not.toContain("sk-abcdef123456");
+  });
+
+  it("saves a model with a marker under the id the card shows", async () => {
+    await connection("codex");
+    const up = fakeUpstream(() => json(COMPLETION));
+    // The connection's secret is not a real one, so the test fails; its result is still saved, under the card's id.
+    await adminCall(up, "POST", "/models/test", { model: "cx/gpt-6-sol[1m]" });
+    expect(await testOf(up, "codex", "gpt-6-sol[1m]")).toMatchObject({ ok: false, tested_at: expect.any(Number) });
+    expect(await testOf(up, "codex", "gpt-6-sol")).toBeNull();
+  });
+
+  it("does not save a combo's test", async () => {
+    await combo("pair", [GROQ]);
+    const up = fakeUpstream(() => json(COMPLETION));
+    await adminCall(up, "POST", "/models/test", { model: "combo/pair" });
+    expect((await env.DB.prepare("SELECT count(*) AS n FROM model_test").first<{ n: number }>())?.n).toBe(0);
   });
 });
 

@@ -284,6 +284,12 @@ Once a sync lists at least one model, catalog models the provider no longer list
 plan, as on Copilot) are left out of the card and of `/v1/models`; the card says how many (`sync.hidden`). Codex
 keeps its whole catalog: its list leaves out the `[1m]` and `-review` variants, which still answer.
 
+**Test all models.** The card's **Test all** sends a short "hi" (`POST /admin/models/test`) to every model that is on,
+three at a time, after a confirm that says how many: each test is a real request and spends the provider's quota.
+The last result of each model, from Test all or its own ▶, is kept in D1 (`model_test`) and shown on its chip: the
+latency, or **Failed** with the reason (redacted, at most 300 characters) and when. After a run with failures,
+**Hide failed models** hides those. A failed model is not skipped by routing; combos are tested but not kept.
+
 ## Connections: several accounts per provider
 
 A connection is one account at a provider, added

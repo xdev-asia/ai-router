@@ -213,6 +213,16 @@ export interface ProviderModel {
   synced?: boolean;
   /** Synced, not in the catalog, first seen within a week. */
   new?: boolean;
+  /** The last model test (Test all or the model's own test); null when never tested. */
+  test?: ModelTest | null;
+}
+
+/** A model test's result, as the gateway keeps it. `tested_at` in Unix seconds. */
+export interface ModelTest {
+  ok: boolean;
+  error: string | null;
+  latency_ms: number;
+  tested_at: number;
 }
 
 /** A provider's Available Models card: its prefix, its Thinking mode and its models. */

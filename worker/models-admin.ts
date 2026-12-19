@@ -6,12 +6,26 @@ import type { AppEnv } from "./env";
 import { CATALOG } from "./model-catalog";
 import { customModels, disabledSet, getProviderThinking, loadAliases, saveProviderThinking, stripMarkers } from "./models";
 import { COMBO_NAME, aliasOf, isModelName, isProvider, parseModel, type ProviderId } from "./providers";
+import { redact } from "./logs";
 import { OFF } from "./savers";
 import type { Upstream } from "./proxy";
 import { resolveModel, runChat } from "./route";
 
 /** How long the console's model test waits for an answer. */
 const TEST_TIMEOUT_MS = 15_000;
+/** A saved test error is cut to this many characters. */
+const TEST_ERROR_MAX = 300;
+
+type TestResult = { ok: boolean; error: string | null; latency_ms: number; tested_at: number };
+
+/** The last test result of each model of a provider (model_test), by model id. */
+async function testResults(db: D1Database, provider: string): Promise<Map<string, TestResult>> {
+  const { results } = await db
+    .prepare("SELECT model, ok, error, latency_ms, tested_at FROM model_test WHERE provider = ?")
+    .bind(provider)
+    .all<{ model: string; ok: number; error: string | null; latency_ms: number; tested_at: number }>();
+  return new Map(results.map((r) => [r.model, { ok: r.ok === 1, error: r.error, latency_ms: r.latency_ms, tested_at: r.tested_at }]));
+}
 
 /** The model test runs as no system: it may call any model, and record() keeps no usage row for it. */
 const PROBE: System = { id: "", name: "model test", monthly_token_cap: null, disabled: false, created_at: 0, allowed_models: '["*"]', rtk: false, caveman: null, ponytail: null };
@@ -82,7 +96,9 @@ export function modelRoutes(a: Hono<AppEnv>, upstream: Upstream): void {
     ];
     const saved = (await getProviderThinking(c.env.DB))[id];
     const thinking = cat?.thinking ? { options: [...cat.thinking.options], mode: saved ?? cat.thinking.default } : null;
-    return c.json({ provider: id, alias: aliasOf(id), thinking, models, sync: sync.state });
+    const tests = await testResults(c.env.DB, id);
+    const withTest = models.map((m) => ({ ...m, test: tests.get(m.id) ?? null }));
+    return c.json({ provider: id, alias: aliasOf(id), thinking, models: withTest, sync: sync.state });
   });
 
   /** Fetches the provider's own model list now (model-sync.ts). 409 without a connection, 502 when it fails. */
@@ -185,21 +201,35 @@ export function modelRoutes(a: Hono<AppEnv>, upstream: Upstream): void {
     if (!model) return c.json({ error: "Model required" }, 400);
     const resolved = await resolveModel(c.env.DB, model);
     if (!resolved) return c.json({ ok: false, error: `Unknown model: ${model}` });
+    // Saved under the provider and the model id the card shows: the name after the provider prefix, markers kept.
+    const target = resolved.ref.kind === "target" ? resolved.ref.target : null;
+    const savedAs = target ? (model.includes("/") ? model.slice(model.indexOf("/") + 1) : target.model) : null;
+    const answer = async (ok: boolean, raw: string | null, latency_ms: number) => {
+      const error = raw === null ? null : redact(raw).slice(0, TEST_ERROR_MAX);
+      if (!target || savedAs === null) return c.json(ok ? { ok, latency_ms } : { ok, error, latency_ms });
+      const tested_at = now();
+      await c.env.DB.prepare(
+        "INSERT INTO model_test (provider, model, ok, error, latency_ms, tested_at) VALUES (?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT (provider, model) DO UPDATE SET ok = excluded.ok, error = excluded.error, latency_ms = excluded.latency_ms, tested_at = excluded.tested_at",
+      )
+        .bind(target.provider, savedAs, ok ? 1 : 0, error, latency_ms, tested_at)
+        .run();
+      return c.json(ok ? { ok, latency_ms, tested_at } : { ok, error, latency_ms, tested_at });
+    };
     let keySystem: string | undefined;
-    if (resolved.ref.kind === "target") {
-      const p = resolved.ref.target.provider;
-      keySystem = keySystemFor(c.env, p);
-      if ((await candidatesFor(c.env, p, keySystem, now())).length === 0) return c.json({ ok: false, error: `No active credentials for provider: ${p}` });
+    if (target) {
+      keySystem = keySystemFor(c.env, target.provider);
+      if ((await candidatesFor(c.env, target.provider, keySystem, now())).length === 0) return answer(false, `No active credentials for provider: ${target.provider}`, 0);
     }
     const started = Date.now();
     const body = { model, messages: [{ role: "user", content: "hi" }], max_tokens: 1024, stream: false };
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), TEST_TIMEOUT_MS));
     const res = await Promise.race([runChat(c, upstream, PROBE, body, { keySystem, savers: OFF }).catch(() => null), timeout]);
     const latency_ms = Date.now() - started;
-    if (!res) return c.json({ ok: false, error: `No answer in ${TEST_TIMEOUT_MS / 1000}s`, latency_ms });
+    if (!res) return answer(false, `No answer in ${TEST_TIMEOUT_MS / 1000}s`, latency_ms);
     if (res.ok) {
       await res.body?.cancel();
-      return c.json({ ok: true, latency_ms });
+      return answer(true, null, latency_ms);
     }
     const text = await res.text();
     let error = `HTTP ${res.status}`;
@@ -209,6 +239,6 @@ export function modelRoutes(a: Hono<AppEnv>, upstream: Upstream): void {
     } catch {
       // Not JSON: the status says enough.
     }
-    return c.json({ ok: false, error, latency_ms });
+    return answer(false, error, latency_ms);
   });
 }

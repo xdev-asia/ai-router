@@ -174,6 +174,55 @@ describe("provider models", () => {
     expect(screen.getByRole("heading", { name: t("models.title") })).toBeTruthy();
   });
 
+  it("shows each model's last test result", async () => {
+    const at = Math.floor(Date.now() / 1000) - 120;
+    routes["GET /admin/providers/openai/models"] = () =>
+      json({
+        ...MODELS,
+        models: [
+          { ...MODELS.models[0], test: { ok: true, error: null, latency_ms: 812, tested_at: at } },
+          { ...MODELS.models[1], test: null },
+          { ...MODELS.models[2], test: { ok: false, error: "HTTP 404: gone", latency_ms: 90, tested_at: at } },
+        ],
+      });
+    render(<ProviderModelsCard provider="openai" />);
+    const ok = await screen.findByText(t("models.testOkBadge", { ms: "812" }));
+    expect(ok.closest("[title]")?.getAttribute("title")).toBeTruthy();
+    const failed = screen.getByText(t("models.testFailedBadge"));
+    expect(failed.closest("[title]")?.getAttribute("title")).toContain("HTTP 404: gone");
+  });
+
+  it("tests every model that is on after a confirm, then offers to hide the ones that failed", async () => {
+    routes["POST /admin/models/test"] = (body) =>
+      (body as { model: string }).model === "oa/gpt-x"
+        ? json({ ok: true, latency_ms: 300, tested_at: 1 })
+        : json({ ok: false, error: "HTTP 404: gone", latency_ms: 50, tested_at: 1 });
+    routes["POST /admin/models/disabled"] = () => json({ ok: true });
+    render(<ProviderModelsCard provider="openai" />);
+    fireEvent.click(await screen.findByRole("button", { name: t("models.testAll") }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(t("models.testAllBody", { n: "2" }))).toBeTruthy();
+    expect(calls.some((c) => c.url === "/admin/models/test")).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: t("models.testAllConfirm") }));
+
+    await screen.findByText(t("models.testAllSome", { ok: "1", failed: "1" }));
+    const tested = calls.filter((c) => c.method === "POST" && c.url === "/admin/models/test").map((c) => (c.body as { model: string }).model);
+    expect(tested.sort()).toEqual(["oa/gpt-x", "oa/mine"]);
+    expect(screen.getByText(t("models.testOkBadge", { ms: "300" }))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: t("models.hideFailed") }));
+    await waitFor(() => expect(calls.find((c) => c.url === "/admin/models/disabled")?.body).toEqual({ provider: "openai", ids: ["mine"] }));
+  });
+
+  it("says so in a toast when every model answered", async () => {
+    routes["POST /admin/models/test"] = () => json({ ok: true, latency_ms: 300, tested_at: 1 });
+    render(<ProviderModelsCard provider="openai" />);
+    fireEvent.click(await screen.findByRole("button", { name: t("models.testAll") }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("models.testAllConfirm") }));
+    await waitFor(() => expect(calls.filter((c) => c.url === "/admin/models/test")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: t("models.hideFailed") })).toBeNull();
+  });
+
   it("draws the action each model button does: eye-off hides, eye shows", async () => {
     render(<ProviderModelsCard provider="openai" />);
     const hide = await screen.findByRole("button", { name: t("models.hide", { name: "oa/gpt-x" }) });

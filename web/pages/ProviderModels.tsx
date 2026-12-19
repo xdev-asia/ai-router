@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge, Banner, Button, Card, Dialog, Field, FormDialog, IconButton, ModelChip, ModelChipAdd, Select, Skeleton, Stack } from "@xdev-asia/ui";
-import { ApiError, api, useLoad, type ProviderModel, type ProviderModels as Models } from "../api";
+import { ApiError, api, useLoad, type ModelTest, type ProviderModel, type ProviderModels as Models } from "../api";
 import { t, useLang, type StringKey } from "../i18n";
 import { useNotify } from "../notify";
+import { TEST_ALL_LIMIT, runLimited } from "../run-limited";
 import { ui } from "../ui-labels";
 import { formatAgo } from "./Usage";
 
@@ -15,8 +16,11 @@ const bare = (model: string) => model.replace(/\[1m\]$/i, "").replace(/\([^()]*\
 const LEVELS = ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 const levelLabel = (mode: string) => (LEVELS.includes(mode) ? t(`models.level.${mode}` as StringKey) : mode);
 
+type TestAnswer = { ok: boolean; error?: string; latency_ms?: number; tested_at?: number };
+
 type Pending =
   | { kind: "add" }
+  | { kind: "testAll"; models: ProviderModel[] }
   | { kind: "disableAll"; ids: string[] }
   | { kind: "remove"; model: ProviderModel }
   | { kind: "alias"; model: ProviderModel; current: string | null }
@@ -35,6 +39,12 @@ export function ProviderModelsCard({ provider }: { provider: string }) {
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Results of tests run since the list loaded, by model id; they win over the list's saved ones. */
+  const [fresh, setFresh] = useState<Record<string, ModelTest>>({});
+  /** A Test all in progress. */
+  const [running, setRunning] = useState<{ done: number; n: number } | null>(null);
+  /** The last Test all that had failures: its counts and the ids that failed, until the next one. */
+  const [summary, setSummary] = useState<{ ok: number; failed: string[] } | null>(null);
   /** A failure of the action an open dialog asked for: shown in that dialog, which stays open. */
   const [dialogError, setDialogError] = useState<string | null>(null);
 
@@ -149,11 +159,52 @@ export function ProviderModelsCard({ provider }: { provider: string }) {
       reload();
     }, true);
 
+  /** Tests one model and keeps its result for its badge. */
+  async function testOne(m: ProviderModel): Promise<TestAnswer> {
+    const r = await api<TestAnswer>("/models/test", { body: { model: code(m) } });
+    const result: ModelTest = { ok: r.ok, error: r.ok ? null : (r.error ?? ""), latency_ms: r.latency_ms ?? 0, tested_at: r.tested_at ?? Math.floor(Date.now() / 1000) };
+    setFresh((f) => ({ ...f, [m.id]: result }));
+    return r;
+  }
+
+  /** Tests each model that is on, a few at a time; all fine is a toast, any failure a banner that can hide them. */
+  async function testAll(targets: ProviderModel[]) {
+    setPending(null);
+    setSummary(null);
+    setError(null);
+    setRunning({ done: 0, n: targets.length });
+    const failed: string[] = [];
+    const r = await runLimited(
+      targets,
+      TEST_ALL_LIMIT,
+      async (m) => {
+        const ok = (await testOne(m)).ok === true;
+        if (!ok) failed.push(m.id);
+        return ok;
+      },
+      (done) => setRunning({ done, n: targets.length }),
+    );
+    setRunning(null);
+    if (r.failed === 0) notify(t("models.testAllDone", { n: String(r.ok) }));
+    // In list order, not in the order the answers came back.
+    else setSummary({ ok: r.ok, failed: targets.filter((m) => failed.includes(m.id)).map((m) => m.id) });
+  }
+
+  const hideFailed = (ids: string[]) =>
+    run(async () => {
+      await api("/models/disabled", { body: { provider, ids } });
+      setSummary(null);
+      reload();
+    });
+
+  /** The last result of a model: a test run here, else the one the gateway kept. */
+  const lastTest = (m: ProviderModel): ModelTest | null => fresh[m.id] ?? m.test ?? null;
+
   /** Sends "hi" to the model through the gateway and says how it went. */
   async function test(m: ProviderModel) {
     setTesting(m.id);
     try {
-      const r = await api<{ ok: boolean; error?: string; latency_ms?: number }>("/models/test", { body: { model: code(m) } });
+      const r = await testOne(m);
       notify(r.ok ? t("models.testOk", { name: code(m), ms: String(r.latency_ms ?? 0) }) : t("models.testFailed", { name: code(m), error: r.error ?? "" }));
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 401)) setError(t("error.generic"));
@@ -185,6 +236,11 @@ export function ProviderModelsCard({ provider }: { provider: string }) {
       }
       actions={
         <>
+          {on.length > 0 && (
+            <Button icon="play" disabled={running !== null || testing !== null || syncing || busy} onClick={() => setPending({ kind: "testAll", models: on })}>
+              {t("models.testAll")}
+            </Button>
+          )}
           {syncState?.supported && (
             <Button icon="refresh" disabled={syncing || busy} onClick={() => void sync()}>
               {syncing ? t("models.syncing") : t("models.sync")}
@@ -204,6 +260,18 @@ export function ProviderModelsCard({ provider }: { provider: string }) {
       }
     >
       {error && <Banner tone="danger" title={error} />}
+      {running && <Banner tone="info" title={t("models.testAllProgress", { done: String(running.done), n: String(running.n) })} />}
+      {summary && (
+        <Banner
+          tone="warn"
+          title={t("models.testAllSome", { ok: String(summary.ok), failed: String(summary.failed.length) })}
+          action={
+            <Button icon="eye-off" disabled={busy} onClick={() => void hideFailed(summary.failed)}>
+              {t("models.hideFailed")}
+            </Button>
+          }
+        />
+      )}
       {syncState?.error && <Banner tone="warn" title={t("models.syncError", { error: syncState.error })} />}
       <div className="models-list" role="list" aria-label={t("models.title")}>
         {models.map((m) => {
@@ -222,6 +290,7 @@ export function ProviderModelsCard({ provider }: { provider: string }) {
                         <Badge status="new">{t("models.new")}</Badge>
                       </>
                     )}
+                    <TestBadge result={lastTest(m)} lang={lang} />
                   </>
                 }
                 codeAction={<IconButton size="sm" icon="copy" label={t("models.copy", { name: copyName(m) })} onClick={() => void copy(m)} />}
@@ -238,7 +307,7 @@ export function ProviderModelsCard({ provider }: { provider: string }) {
                       size="sm"
                       icon={testing === m.id ? "clock" : "play"}
                       label={t("models.test", { name: code(m) })}
-                      disabled={testing !== null || m.disabled}
+                      disabled={testing !== null || running !== null || m.disabled}
                       onClick={() => void test(m)}
                     />
                     <IconButton size="sm" icon="tag" label={t("models.alias", { name: code(m) })} disabled={busy} onClick={() => setPending({ kind: "alias", model: m, current: a })} />
@@ -269,6 +338,19 @@ export function ProviderModelsCard({ provider }: { provider: string }) {
             <span>{t("models.disableAllBody", { n: String(pending.ids.length) })}</span>
             {dialogError && <Banner tone="danger" title={dialogError} />}
           </Stack>
+        </Dialog>
+      )}
+      {pending?.kind === "testAll" && (
+        <Dialog
+          modal
+          title={t("models.testAllTitle")}
+          labels={ui(lang).dialog}
+          confirmLabel={t("models.testAllConfirm")}
+          busy={running !== null}
+          onCancel={closeDialog}
+          onConfirm={() => void testAll(pending.models)}
+        >
+          {t("models.testAllBody", { n: String(pending.models.length) })}
         </Dialog>
       )}
       {pending?.kind === "remove" && (
@@ -406,5 +488,25 @@ function AliasDialog({ target, current, onCancel, onSaved }: { target: string; c
         error={tried && !ok ? t("models.aliasInvalid") : undefined}
       />
     </FormDialog>
+  );
+}
+
+/** A model's last test: its latency when it answered, Failed when not; the title says when, and why it failed. */
+function TestBadge({ result, lang }: { result: ModelTest | null; lang: ReturnType<typeof useLang>[0] }) {
+  if (!result) return null;
+  const ago = formatAgo(result.tested_at, lang);
+  return (
+    <>
+      {" "}
+      {result.ok ? (
+        <Badge tone="ok" title={t("models.testedOk", { ms: String(result.latency_ms), ago })}>
+          {t("models.testOkBadge", { ms: String(result.latency_ms) })}
+        </Badge>
+      ) : (
+        <Badge tone="danger" title={t("models.testedFailed", { error: result.error ?? "", ago })}>
+          {t("models.testFailedBadge")}
+        </Badge>
+      )}
+    </>
   );
 }
