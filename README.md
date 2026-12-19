@@ -592,43 +592,6 @@ Proxy pools take `https://` relays, `http://` proxies (CONNECT, Basic auth) and 
 back. Cloudflare's own limits apply: no port 25 and no Cloudflare IP ranges. Web fetch can use Cloudflare Browser
 Rendering (`/accounts/{id}/browser-rendering/markdown`) with an account id and an API token.
 
-## Deploy free on Cloudflare Workers
-
-`wrangler.free.jsonc` runs the gateway on a Cloudflare account of your own, on the Workers Free plan: a Worker on
-`workers.dev`, a D1 database and the console as static assets. It names no account resource, so it works on any
-account. Node 24 or later (`@xdev-asia/ui` asks for it).
-
-```sh
-corepack pnpm install && corepack pnpm run build
-npx wrangler login
-npx wrangler deploy -c wrangler.free.jsonc                                    # the first deploy makes the D1 database
-npx wrangler d1 migrations apply ai-router --remote -c wrangler.free.jsonc
-openssl rand -base64 32 | tr -d '\n' | npx wrangler secret put CONNECTIONS_KEY -c wrangler.free.jsonc
-TOKEN=$(openssl rand -hex 32); echo "$TOKEN" > .admin-token; chmod 600 .admin-token
-printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1 | tr -d '\n' | npx wrangler secret put ADMIN_TOKEN_SHA256 -c wrangler.free.jsonc
-```
-
-Then open `https://ai-router.<your subdomain>.workers.dev` and sign in with the token in `.admin-token` (git-ignored).
-The other secrets in [Secrets and setup](#secrets-and-setup) go in the same way, with `wrangler secret put`. For a
-domain of your own on the same account, add a `routes` entry (the file says how). Wrangler 4.156 did not write the
-new database's id back to the file (seen 2026-12-15); a later deploy keeps the Worker on the same database
-(`env.DB (inherited)`), and `d1 migrations apply` finds it by its name. With more than one account, set
-`CLOUDFLARE_ACCOUNT_ID` first.
-
-What the Free plan allows, as Cloudflare's limits pages said on 2026-12-15 ([Workers](https://developers.cloudflare.com/workers/platform/limits/),
-[D1](https://developers.cloudflare.com/d1/platform/pricing/)):
-
-| Limit | Workers Free | What it means here |
-|---|---|---|
-| Requests | 100,000 a day | requests to the console's static files are free and not counted |
-| CPU time | 10 ms a request | waiting for the provider does not count; turning a long stream from one API's format into another's does. Not measured on real traffic from here |
-| Subrequests | 50 to the internet, 1,000 to Cloudflare services, a request | a combo that falls back through many connections uses one each |
-| D1 | 5 million rows read and 100,000 written a day, 5 GB | every answer writes a usage row. Past a limit, queries fail until 00:00 UTC |
-
-Over the CPU limit the request ends with an error (`exceededCpu` in `npx wrangler tail`). Workers Paid lifts these
-limits. Not reachable from a Worker, free or paid: the Codex relay unless `CODEX_RELAY_URL` names a host that is,
-Clip Studio, and the providers that run on a Mac (Ollama, mac-tts, vieneu-tts).
-
 ## Local development and tests
 
 `@xdev-asia/ui` comes from npmjs.com, so the install needs no token.
